@@ -26,6 +26,7 @@ final class SettingsStore {
         static let useSetOfMark = "skyhog.useSetOfMark"
         static let hasCompletedOnboarding = "skyhog.hasCompletedOnboarding"
         static let autoSyncCodexCLI = "skyhog.autoSyncCodexCLI"
+        static let autoSyncOpenCodeCLI = "skyhog.autoSyncOpenCodeCLI"
         static let launchAtLogin = "skyhog.launchAtLogin"
         static let avoidBluetoothMicSwitch = "skyhog.avoidBluetoothMicSwitch"
         static let headsetButtonEnabled = "skyhog.headsetButtonEnabled"
@@ -100,6 +101,10 @@ final class SettingsStore {
 
     var autoSyncCodexCLI: Bool {
         didSet { defaults.set(autoSyncCodexCLI, forKey: Keys.autoSyncCodexCLI) }
+    }
+
+    var autoSyncOpenCodeCLI: Bool {
+        didSet { defaults.set(autoSyncOpenCodeCLI, forKey: Keys.autoSyncOpenCodeCLI) }
     }
 
     var avoidBluetoothMicSwitch: Bool {
@@ -194,6 +199,7 @@ final class SettingsStore {
 
         hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)
         autoSyncCodexCLI = defaults.object(forKey: Keys.autoSyncCodexCLI) as? Bool ?? true
+        autoSyncOpenCodeCLI = defaults.object(forKey: Keys.autoSyncOpenCodeCLI) as? Bool ?? true
         avoidBluetoothMicSwitch = loadedAvoidBT
         headsetButtonEnabled = defaults.object(forKey: Keys.headsetButtonEnabled) as? Bool ?? true
         learnedHeadsetCommandHex = defaults.string(forKey: Keys.learnedHeadsetCommandHex) ?? ""

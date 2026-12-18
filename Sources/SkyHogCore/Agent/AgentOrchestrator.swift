@@ -71,16 +71,23 @@ enum PrematureStopDetector {
 /// and escalates to `gpt-6.3-astra` automatically if the screen stops changing.
 actor AgentOrchestrator {
     private let codexClient: ChatGPTCodexClient
+    private let openCodeClient: OpenCodeGoClient
     private let toolRegistry: ToolRegistry
 
-    init(codexClient: ChatGPTCodexClient, toolRegistry: ToolRegistry) {
+    init(
+        codexClient: ChatGPTCodexClient,
+        openCodeClient: OpenCodeGoClient,
+        toolRegistry: ToolRegistry
+    ) {
         self.codexClient = codexClient
+        self.openCodeClient = openCodeClient
         self.toolRegistry = toolRegistry
     }
 
     func executeTask(
         prompt: String,
         priorConversation: [CodexInputItem] = [],
+        modelCatalog: [CodexModelInfo] = CodexModelInfo.defaultCatalog + CodexModelInfo.openCodeGoDefaultCatalog,
         primaryModel: String,
         escalationModel: String,
         reasoningEffort: ReasoningEffort,
@@ -131,24 +138,48 @@ actor AgentOrchestrator {
                 try Task.checkCancellation()
 
                 let streamBuffer = StreamDeltaBuffer()
+                let resolvedModelInfo = Self.resolveModelInfo(slug: activeModel, in: modelCatalog)
 
-                let turnResult = try await codexClient.streamTurn(
-                    model: activeModel,
-                    instructions: Self.systemInstructions,
-                    input: conversation,
-                    tools: ToolRegistry.toolSchemas,
-                    reasoningEffort: hasEscalated ? .medium : reasoningEffort,
-                    maxInlineImages: 2
-                ) { event in
-                    switch event {
-                    case .reasoningDelta(let delta):
-                        let snapshot = streamBuffer.appendReasoning(delta)
-                        await callbacks.onReasoningUpdate(snapshot)
-                    case .textDelta(let delta):
-                        let snapshot = streamBuffer.appendText(delta)
-                        await callbacks.onAssistantDelta(snapshot)
-                    default:
-                        break
+                let turnResult: CodexTurnResult
+                if resolvedModelInfo.provider == .openCodeGo {
+                    turnResult = try await openCodeClient.streamTurn(
+                        modelInfo: resolvedModelInfo,
+                        instructions: Self.systemInstructions,
+                        input: conversation,
+                        tools: ToolRegistry.toolSchemas,
+                        reasoningEffort: hasEscalated ? .medium : reasoningEffort,
+                        maxInlineImages: 2
+                    ) { event in
+                        switch event {
+                        case .reasoningDelta(let delta):
+                            let snapshot = streamBuffer.appendReasoning(delta)
+                            await callbacks.onReasoningUpdate(snapshot)
+                        case .textDelta(let delta):
+                            let snapshot = streamBuffer.appendText(delta)
+                            await callbacks.onAssistantDelta(snapshot)
+                        default:
+                            break
+                        }
+                    }
+                } else {
+                    turnResult = try await codexClient.streamTurn(
+                        model: resolvedModelInfo.upstreamModelId,
+                        instructions: Self.systemInstructions,
+                        input: conversation,
+                        tools: ToolRegistry.toolSchemas,
+                        reasoningEffort: hasEscalated ? .medium : reasoningEffort,
+                        maxInlineImages: 2
+                    ) { event in
+                        switch event {
+                        case .reasoningDelta(let delta):
+                            let snapshot = streamBuffer.appendReasoning(delta)
+                            await callbacks.onReasoningUpdate(snapshot)
+                        case .textDelta(let delta):
+                            let snapshot = streamBuffer.appendText(delta)
+                            await callbacks.onAssistantDelta(snapshot)
+                        default:
+                            break
+                        }
                     }
                 }
 
@@ -377,6 +408,35 @@ actor AgentOrchestrator {
         await MainActor.run {
             NSWorkspace.shared.frontmostApplication?.localizedName
         }
+    }
+
+    private static func resolveModelInfo(slug: String, in catalog: [CodexModelInfo]) -> CodexModelInfo {
+        if let exact = catalog.first(where: { $0.slug == slug }) {
+            return exact
+        }
+        if slug.hasPrefix("opencode-go/") {
+            if let fallback = CodexModelInfo.openCodeGoDefaultCatalog.first(where: { $0.slug == slug }) {
+                return fallback
+            }
+            return CodexModelInfo(
+                slug: slug,
+                displayName: String(slug.dropFirst("opencode-go/".count)),
+                description: "",
+                contextWindow: 1_000_000,
+                supportsImages: true,
+                provider: .openCodeGo,
+                wireProtocol: .openAIChatCompletions
+            )
+        }
+        return CodexModelInfo(
+            slug: slug,
+            displayName: slug,
+            description: "",
+            contextWindow: 272_000,
+            supportsImages: true,
+            provider: .chatGPTPlus,
+            wireProtocol: .openAIResponses
+        )
     }
 }
 

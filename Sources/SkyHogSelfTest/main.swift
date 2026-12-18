@@ -346,5 +346,118 @@ runTest("ConversationContextResetMatcher matches explicit reset phrases and igno
     try expect(!ConversationContextResetMatcher.isResetCommand("открой новый чат в Telegram"), "Must not match Telegram task")
 }
 
+runTest("OpenCodeGoClient catalog parser supports all 4 wire protocols and filters non-tool models") {
+    let sampleCatalog = """
+    {
+      "object": "list",
+      "data": [
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "modalities": { "input": ["text", "image/jpeg"] },
+          "capabilities": { "tools": { "supported": true }, "reasoning": { "supported": true } },
+          "limit": { "context": 1000000 },
+          "api": { "chat-completions": { "base_url": "https://opencode.ai/inference/go/openai/v1" } }
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "modalities": { "input": ["text", "image/png"] },
+          "capabilities": { "tools": { "supported": true }, "reasoning": { "supported": true } },
+          "limit": { "context": 1000000 },
+          "api": { "messages": { "base_url": "https://opencode.ai/inference/go/anthropic/v1" } }
+        },
+        {
+          "id": "gemini-4-argon",
+          "name": "Gemini 4 Argon",
+          "modalities": { "input": ["text", "image/jpeg"] },
+          "capabilities": { "tools": { "supported": true } },
+          "api": { "generate-content": { "base_url": "https://opencode.ai/inference/go/google/v1beta" } }
+        },
+        {
+          "id": "text-embedding-3-small",
+          "name": "Embedding",
+          "modalities": { "input": ["text"] },
+          "capabilities": { "tools": { "supported": false } },
+          "api": { "embeddings": { "base_url": "https://opencode.ai/inference/go/openai/v1" } }
+        }
+      ]
+    }
+    """
+    let parsed = OpenCodeGoClient.parseModelCatalog(Data(sampleCatalog.utf8))
+    try expect(parsed.count == 3, "Expected 3 tool-capable models, got \(parsed.count)")
+    try expect(parsed[0].slug == "opencode-go/deepseek-v4.1-flash", "Expected deepseek first")
+    try expect(parsed[0].wireProtocol == .openAIChatCompletions, "Expected chat-completions protocol")
+    try expect(parsed.first(where: { $0.slug == "opencode-go/claude-haiku-5-5" })?.wireProtocol == .anthropicMessages, "Expected anthropic protocol")
+    try expect(parsed.first(where: { $0.slug == "opencode-go/gemini-4-argon" })?.wireProtocol == .googleGenerateContent, "Expected gemini protocol")
+}
+
+runTest("OpenAIChatSSEParser streams reasoning_content, content, and split tool_calls") {
+    let parser = OpenAIChatSSEParser()
+    let lines = [
+        #"data: {"id":"gw_1","choices":[{"index":0,"delta":{"reasoning_content":"Inspecting "}}]}"#,
+        "",
+        #"data: {"id":"gw_1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"open_app","arguments":"{\"name\":"}}]}}]}"#,
+        "",
+        #"data: {"id":"gw_1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Safari\"}"}}]}}]}"#,
+        "",
+        "data: [DONE]",
+        ""
+    ]
+    for l in lines { _ = parser.feedLine(l) }
+    let res = parser.finish()
+    try expect(res.reasoningSummary == "Inspecting", "Expected reasoning summary")
+    try expect(res.functionCalls.count == 1, "Expected 1 tool call")
+    try expect(res.functionCalls[0].name == "open_app", "Expected open_app")
+    try expect(res.functionCalls[0].argumentsJSON == #"{"name":"Safari"}"#, "Expected assembled JSON args")
+}
+
+runTest("AnthropicMessagesSSEParser and GeminiSSEParser parse streamed tool calls") {
+    let anthropic = AnthropicMessagesSSEParser()
+    let aLines = [
+        "event: message_start",
+        #"data: {"type":"message_start","message":{"id":"msg_1"}}"#,
+        "",
+        "event: content_block_start",
+        #"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"click","input":{}}}"#,
+        "",
+        "event: content_block_delta",
+        #"data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"x\":120,\"y\":240}"}}"#,
+        "",
+        "event: message_stop",
+        #"data: {"type":"message_stop"}"#,
+        ""
+    ]
+    for l in aLines { _ = anthropic.feedLine(l) }
+    let aRes = anthropic.finish()
+    try expect(aRes.functionCalls.count == 1 && aRes.functionCalls[0].name == "click", "Anthropic tool_use should parse")
+    try expect(aRes.functionCalls[0].argumentsJSON == #"{"x":120,"y":240}"#, "Anthropic JSON args mismatch")
+
+    let gemini = GeminiSSEParser()
+    _ = gemini.feedLine(#"data: {"responseId":"g_1","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"open_url","args":{"url":"https://apple.com"}}}]}}]}"#)
+    _ = gemini.feedLine("")
+    let gRes = gemini.finish()
+    try expect(gRes.functionCalls.count == 1 && gRes.functionCalls[0].name == "open_url", "Gemini functionCall should parse")
+}
+
+runTest("OpenCodeGoClient OpenAI message builder attaches tool screenshots safely and parses CLI credential") {
+    let items: [CodexInputItem] = [
+        .userMessage([.inputText("Открой Safari")]),
+        .functionCall(callId: "c1", name: "open_app", arguments: #"{"name":"Safari"}"#),
+        .functionCallOutput(callId: "c1", outputText: "Opened Safari", imageDataURL: "data:image/jpeg;base64,AAAA", stepTag: 1)
+    ]
+    let withVision = OpenCodeGoClient.buildOpenAIChatMessages(instructions: "sys", input: items, supportsImages: true, maxInlineImages: 2)
+    try expect(withVision.count == 5, "Expected system + user + assistant + tool + vision-user messages, got \(withVision.count)")
+    try expect((withVision[3]["role"] as? String) == "tool", "Tool role expected at index 3")
+    try expect((withVision[4]["role"] as? String) == "user", "Follow-up vision user message expected at index 4")
+
+    let textOnly = OpenCodeGoClient.buildOpenAIChatMessages(instructions: "sys", input: items, supportsImages: false, maxInlineImages: 2)
+    try expect(textOnly.count == 4, "Text-only model must not receive image user message, got \(textOnly.count)")
+
+    let credJSON = #"{"type":"oauth","access":"tok_demo","refresh":"ref_demo","expires":1800000000000,"metadata":{"server":"https://opencode.ai/console","orgName":"Personal"}}"#
+    let sess = try OpenCodeAuthManager.parseCredentialValue(credJSON, source: .openCodeCLI)
+    try expect(sess.accessToken == "tok_demo" && sess.orgName == "Personal", "Should parse OpenCode CLI OAuth credential")
+}
+
 print("\nSummary: \(passed) passed, \(failed) failed.")
 exit(failed == 0 ? 0 : 1)

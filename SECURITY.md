@@ -5,9 +5,9 @@
 SkyHog имеет расширенные права автоматизации macOS (Accessibility, Screen Recording, Microphone, AppleScript/Shell), поэтому в архитектуру заложены следующие механизмы защиты:
 
 1. **Хранение учётных данных**
-   - Токены OAuth ChatGPT хранятся в системном **macOS Keychain** (`service: com.skyhog.agent`).
-   - В случае отказа Keychain на ad-hoc сборке используется приватный файл `~/Library/Application Support/SkyHog/session.json` с правами `0600`.
-   - Лог-файл (`~/Library/Logs/SkyHog/skyhog.log`) не записывает access/refresh-токены и значения парольных полей.
+   - Токены OAuth ChatGPT и ключи/токены OpenCode Go хранятся в системном **macOS Keychain** (`service: com.skyhog.agent`).
+   - В случае отказа Keychain на ad-hoc сборке используются приватные файлы `~/Library/Application Support/SkyHog/session.json` и `opencode_session.json` с правами `0600`.
+   - Лог-файл (`~/Library/Logs/SkyHog/skyhog.log`) не записывает access/refresh-токены, API-ключи и значения парольных полей.
 2. **Локальная обработка голоса**
    - Захват аудио и распознавание речи через `WhisperKit` (CoreML / Apple Neural Engine) выполняются исключительно локально на устройстве. Аудиофайлы не сохраняются на диск и не передаются по сети.
 3. **Защита от утечки паролей**
@@ -18,7 +18,7 @@ SkyHog имеет расширенные права автоматизации m
    - В режимах «Умная защита» и «Строгий контроль» чувствительные действия (оплата, удаление, отправка, `sudo`) требуют явного подтверждения пользователем.
    - Выполнение агента можно мгновенно прервать нажатием `Esc` или движением физической мыши.
 5. **Сетевые запросы**
-   - Единственные внешние обращения: авторизация OpenAI OAuth (`auth.openai.com`), выполнение запросов агента (`chatgpt.com/backend-api/codex/responses`, `store: false`) и однократная загрузка весов CoreML-модели WhisperKit с Hugging Face (`argmaxinc/whisperkit-coreml`).
+   - Единственные внешние обращения: авторизация OpenAI OAuth (`auth.openai.com`), запросы агента к выбранному провайдеру (`chatgpt.com/backend-api/codex/responses` с `store: false` и/или `opencode.ai/inference/go/...`) и однократная загрузка весов CoreML-модели WhisperKit с Hugging Face (`argmaxinc/whisperkit-coreml`).
 
 ## Сообщение об уязвимостях
 

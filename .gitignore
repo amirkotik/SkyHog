@@ -58,6 +58,8 @@ build/
 *.provisionprofile
 auth.json
 session.json
+opencode_session.json
+opencode.db
 history.json
 conversation_context.json
 *.log

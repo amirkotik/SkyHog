@@ -78,45 +78,56 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: - 1. ChatGPT Plus Card
+    // MARK: - 1. ChatGPT Plus & OpenCode Go Card
 
     private var accountCard: some View {
-        HStack(spacing: 11) {
-            statusIcon(ok: appState.authSession != nil, symbol: "person.crop.circle.fill")
+        let hasAny = appState.hasAnyProviderConnected
+        let subtitle: String = {
+            switch (appState.authSession, appState.openCodeSession) {
+            case (let cg?, let oc?):
+                return "\(cg.planDisplayBadge) + \(oc.planDisplayBadge)"
+            case (let cg?, nil):
+                return "\(cg.email ?? "Подключено") • \(cg.planDisplayBadge)"
+            case (nil, let oc?):
+                return "\(oc.email ?? oc.orgName ?? "Подключено") • \(oc.planDisplayBadge)"
+            case (nil, nil):
+                return "Войдите в ChatGPT Plus или подключите подписку OpenCode Go"
+            }
+        }()
+
+        return HStack(spacing: 11) {
+            statusIcon(ok: hasAny, symbol: "person.crop.circle.fill")
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("ChatGPT Plus (GPT-6.2 Sol)")
+                Text("ChatGPT Plus и OpenCode Go")
                     .font(.system(size: 13, weight: .semibold))
-                if let session = appState.authSession {
-                    Text("\(session.email ?? "Подключено") • \(session.planDisplayBadge)")
-                        .font(.caption)
-                        .foregroundStyle(SkyHogColors.success)
-                } else {
-                    Text("Войдите через подписку или подхватите Codex CLI")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(hasAny ? SkyHogColors.success : .secondary)
+                    .lineLimit(1)
             }
 
             Spacer()
 
-            if appState.authSession == nil {
-                HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                if appState.authSession == nil {
                     Button {
                         Task { await appState.signInWithChatGPT() }
                     } label: {
                         if appState.isSigningIn {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("Войти")
+                            Text("ChatGPT")
                         }
                     }
-                    .skyHogGlassButton(prominent: true)
+                    .skyHogGlassButton(prominent: !hasAny)
                     .controlSize(.small)
                     .disabled(appState.isSigningIn)
+                }
 
-                    Button("Codex") {
-                        Task { await appState.importFromCodexCLI() }
+                if appState.openCodeSession == nil {
+                    Button("OpenCode Go") {
+                        Task { await appState.importOpenCodeGoFromCLI() }
                     }
                     .skyHogGlassButton(prominent: false)
                     .controlSize(.small)

@@ -11,7 +11,9 @@ public final class AppState {
     let permissions = PermissionsManager()
 
     let authManager = ChatGPTAuthManager()
+    let openCodeAuthManager = OpenCodeAuthManager()
     let codexClient: ChatGPTCodexClient
+    let openCodeClient: OpenCodeGoClient
     let sttEngine = LocalSTTEngine()
     let audioCapture = AudioCaptureEngine()
     let fnKeyMonitor = FnKeyMonitor()
@@ -22,10 +24,17 @@ public final class AppState {
 
     // MARK: - Auth & Models State
     var authSession: CodexAuthSession?
-    var availableModels: [CodexModelInfo] = CodexModelInfo.defaultCatalog
+    var openCodeSession: OpenCodeAuthSession?
+    var chatGPTModels: [CodexModelInfo] = CodexModelInfo.defaultCatalog
+    var openCodeModels: [CodexModelInfo] = CodexModelInfo.openCodeGoDefaultCatalog
+    var availableModels: [CodexModelInfo] {
+        chatGPTModels + openCodeModels
+    }
     var isSigningIn: Bool = false
     var isRefreshingModels: Bool = false
     var authErrorMessage: String?
+    var openCodeErrorMessage: String?
+    var openCodeAPIKeyDraft: String = ""
 
     // MARK: - Voice & Monitor State
     var sttState: STTLoadState = .notLoaded
@@ -69,7 +78,12 @@ public final class AppState {
 
     private init() {
         self.codexClient = ChatGPTCodexClient(authManager: authManager)
-        self.orchestrator = AgentOrchestrator(codexClient: codexClient, toolRegistry: toolRegistry)
+        self.openCodeClient = OpenCodeGoClient(authManager: openCodeAuthManager)
+        self.orchestrator = AgentOrchestrator(
+            codexClient: codexClient,
+            openCodeClient: openCodeClient,
+            toolRegistry: toolRegistry
+        )
         self.activeModelSlug = settings.primaryModel
         loadHistoryFromDisk()
         if settings.keepConversationContext && settings.persistContextToDisk {
@@ -99,13 +113,14 @@ public final class AppState {
                 }
             }
 
-            // Load existing Keychain session or auto-import ~/.codex/auth.json
+            // Load existing Keychain sessions or auto-import ~/.codex/auth.json & OpenCode CLI DB
             let session = await authManager.loadOrImportSession(autoSyncCodex: settings.autoSyncCodexCLI)
             self.authSession = session
 
-            if session != nil {
-                await refreshAvailableModels()
-            }
+            let ocSession = await openCodeAuthManager.loadOrImportSession(autoSyncCLI: settings.autoSyncOpenCodeCLI)
+            self.openCodeSession = ocSession
+
+            await refreshAvailableModels()
 
             await refreshCachedModelSize()
 
@@ -277,24 +292,87 @@ public final class AppState {
         authErrorMessage = nil
     }
 
+    // MARK: - OpenCode Go Auth Actions
+
+    func importOpenCodeGoFromCLI() async {
+        openCodeErrorMessage = nil
+        do {
+            let session = try await openCodeAuthManager.importFromOpenCodeCLI()
+            openCodeSession = session
+            await refreshAvailableModels()
+        } catch {
+            openCodeErrorMessage = error.localizedDescription
+        }
+    }
+
+    func saveOpenCodeGoAPIKey() async {
+        openCodeErrorMessage = nil
+        do {
+            let session = try await openCodeAuthManager.saveAPIKey(openCodeAPIKeyDraft)
+            openCodeSession = session
+            openCodeAPIKeyDraft = ""
+            await refreshAvailableModels()
+        } catch {
+            openCodeErrorMessage = error.localizedDescription
+        }
+    }
+
+    func signOutOpenCodeGo() async {
+        await openCodeAuthManager.signOut()
+        openCodeSession = nil
+        openCodeErrorMessage = nil
+    }
+
+    var hasAnyProviderConnected: Bool {
+        authSession != nil || openCodeSession != nil
+    }
+
+    var activePrimaryProvider: AIProviderKind {
+        CodexModelInfo.provider(forModelSlug: settings.primaryModel)
+    }
+
+    var isPrimaryProviderConnected: Bool {
+        switch activePrimaryProvider {
+        case .chatGPTPlus: return authSession != nil
+        case .openCodeGo: return openCodeSession != nil
+        }
+    }
+
     func refreshAvailableModels() async {
-        guard authSession != nil, !isRefreshingModels else { return }
+        guard !isRefreshingModels else { return }
         isRefreshingModels = true
         defer { isRefreshingModels = false }
 
+        if authSession != nil {
+            do {
+                let fetched = try await codexClient.fetchAvailableModels()
+                if !fetched.isEmpty {
+                    chatGPTModels = fetched
+                }
+            } catch {
+                // Keep curated ChatGPT Plus defaults silently if offline
+            }
+        }
+
         do {
-            let fetched = try await codexClient.fetchAvailableModels()
-            availableModels = fetched
-            // If current selection isn't in fetched catalog and catalog isn't empty, keep user's choice if compatible or pick first visual model.
-            if !fetched.contains(where: { $0.slug == settings.primaryModel }),
-               let preferred = fetched.first(where: { $0.slug == "gpt-6.2-sol" })
-                ?? fetched.first(where: { $0.slug.contains("sol") })
-                ?? fetched.first(where: { $0.supportsImages })
-                ?? fetched.first {
-                settings.primaryModel = preferred.slug
+            let fetchedGo = try await openCodeClient.fetchAvailableModels()
+            if !fetchedGo.isEmpty {
+                openCodeModels = fetchedGo
             }
         } catch {
-            // Keep curated defaults silently if offline
+            // Keep curated OpenCode Go defaults silently if offline
+        }
+
+        // Only auto-fallback if primary model isn't in either catalog at all.
+        let combined = availableModels
+        if !combined.contains(where: { $0.slug == settings.primaryModel }) {
+            if authSession != nil,
+               let preferred = chatGPTModels.first(where: { $0.slug == "gpt-6.2-sol" }) ?? chatGPTModels.first {
+                settings.primaryModel = preferred.slug
+            } else if openCodeSession != nil,
+                      let preferredGo = openCodeModels.first(where: { $0.supportsImages }) ?? openCodeModels.first {
+                settings.primaryModel = preferredGo.slug
+            }
         }
     }
 
@@ -382,9 +460,14 @@ public final class AppState {
 
         SubtleSoundFeedback.play(.listenStart, enabled: settings.subtleSoundFeedback)
 
-        // Pre-warm TCP+TLS connection to chatgpt.com while user speaks so inference starts with 0ms handshake lag.
+        // Pre-warm TCP+TLS connection to the active provider while user speaks so inference starts with 0ms handshake lag.
+        let targetProvider = activePrimaryProvider
         Task { [weak self] in
-            await self?.codexClient.prewarmConnection()
+            if targetProvider == .openCodeGo {
+                await self?.openCodeClient.prewarmConnection()
+            } else {
+                await self?.codexClient.prewarmConnection()
+            }
         }
     }
 
@@ -463,15 +546,38 @@ public final class AppState {
             return
         }
 
-        // Verify ChatGPT Plus session
-        if authSession == nil {
-            let loaded = await authManager.loadOrImportSession(autoSyncCodex: settings.autoSyncCodexCLI)
-            authSession = loaded
+        // Verify active provider session (ChatGPT Plus OR OpenCode Go)
+        let primaryProvider = CodexModelInfo.provider(forModelSlug: settings.primaryModel)
+        switch primaryProvider {
+        case .chatGPTPlus:
+            if authSession == nil {
+                authSession = await authManager.loadOrImportSession(autoSyncCodex: settings.autoSyncCodexCLI)
+            }
+            guard authSession != nil else {
+                showError("Не подключён аккаунт ChatGPT Plus. Войдите в Настройках или выберите модель OpenCode Go.")
+                return
+            }
+        case .openCodeGo:
+            if openCodeSession == nil {
+                openCodeSession = await openCodeAuthManager.loadOrImportSession(autoSyncCLI: settings.autoSyncOpenCodeCLI)
+            }
+            guard openCodeSession != nil else {
+                showError("Не подключена подписка OpenCode Go. Подключите OpenCode CLI или API-ключ в Настройках.")
+                return
+            }
         }
-        guard authSession != nil else {
-            showError("Не подключён аккаунт ChatGPT Plus. Войдите в Настройках.")
-            return
-        }
+
+        // Ensure escalation model only targets a connected provider (avoid failing mid-task on unconnected provider).
+        let effectiveEscalation: String = {
+            let escProvider = CodexModelInfo.provider(forModelSlug: settings.escalationModel)
+            let escConnected = (escProvider == .chatGPTPlus && authSession != nil)
+                || (escProvider == .openCodeGo && openCodeSession != nil)
+            if escConnected { return settings.escalationModel }
+            if primaryProvider == .openCodeGo {
+                return openCodeModels.first(where: { $0.slug == "opencode-go/kimi-k3.1-pro" })?.slug ?? settings.primaryModel
+            }
+            return settings.primaryModel
+        }()
 
         currentTranscript = prompt
         activeModelSlug = settings.primaryModel
@@ -527,8 +633,9 @@ public final class AppState {
         let result = await orchestrator.executeTask(
             prompt: prompt,
             priorConversation: priorConversation,
+            modelCatalog: availableModels,
             primaryModel: settings.primaryModel,
-            escalationModel: settings.escalationModel,
+            escalationModel: effectiveEscalation,
             reasoningEffort: settings.reasoningEffort,
             safetyMode: settings.safetyMode,
             maxSteps: settings.maxStepsPerTask,
@@ -596,6 +703,9 @@ public final class AppState {
     func clearConversationContext(showToast: Bool = false) {
         contextStore.clear(removeDiskFile: true)
         syncContextState()
+        Task { [weak self] in
+            await self?.openCodeClient.resetRoutingSession()
+        }
         SkyHogLogger.info("Conversation context cleared by user.")
         if showToast {
             finalMessage = "Новый диалог"

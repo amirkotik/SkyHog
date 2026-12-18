@@ -5,7 +5,7 @@
 ![Swift 6](https://img.shields.io/badge/Swift-6-F05138?style=flat-square&logo=swift&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-34C759?style=flat-square)
 
-Нативный голосовой **Computer Use ИИ-агент** для macOS (Apple Silicon) в дизайне **Apple Liquid Glass**. Работает поверх подписки **ChatGPT Plus** (`gpt-6.2-sol` / `gpt-6.3-astra`) и локального распознавания речи **WhisperKit** на **Apple Neural Engine**.
+Нативный голосовой **Computer Use ИИ-агент** для macOS (Apple Silicon) в дизайне **Apple Liquid Glass**. Поддерживает подписки **ChatGPT Plus** (`gpt-6.2-sol` / `gpt-6.3-astra`) и **OpenCode Go** (`DeepSeek V4.1 Flash / Fast`, `Kimi K3.1 Pro`, `GLM-5.4`, `MiniMax M4`, `Qwen4 Max`, `Claude Haiku 5.5`, `GPT-6 Luna`, `Grok 4.7`, `Gemini 4 Argon`) с локальным распознаванием речи **WhisperKit** на **Apple Neural Engine**.
 
 Зажмите `Fn` (или нажмите кнопку ИИ-ассистента на Bluetooth-наушниках), скажите задачу — и SkyHog пошагово выполнит её на вашем Mac до конца, видя актуальный экран и дерево элементов macOS.
 
@@ -16,6 +16,10 @@
 - **Нативный Apple Liquid Glass (macOS 26 / 27)**
   - Использует системные API `GlassEffectContainer`, `.glassEffect(...)`, `.buttonStyle(.glass)` и `.matchedGeometry` (с аккуратным fallback на `.ultraThinMaterial` для macOS 15).
   - Ультракомпактная неактивирующая плашка HUD под строкой меню (не перехватывает фокус, исключена из скриншотов агента): ~32 pt в режиме записи и ~242×46 pt во время выполнения с отдельной круглой кнопкой **Стоп**.
+- **Две подписки и быстрый выбор моделей (ChatGPT Plus + OpenCode Go)**
+  - **ChatGPT Plus:** OAuth PKCE или авто-импорт `~/.codex/auth.json`.
+  - **OpenCode Go:** авто-импорт активной подписки из OpenCode CLI (`~/.local/share/opencode/opencode.db` / `auth.json`), Personal API Key (`oc_sk_…`) в Keychain или `OPENCODE_API_KEY`; живой каталог с `opencode.ai/inference/go/v1/models` и поддержка всех 4 шлюзов (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Gemini).
+  - Переключение моделей в 1 клик прямо из меню-бара (и гибкая комбинация основной модели + модели эскалации в Настройках).
 - **Многоходовой контекст между запросами**
   - Сохраняет историю диалога, выполненные действия, ключевые выводы инструментов и ответы модели (`ConversationContextStore`), передавая их как полноценные сообщения `user` / `assistant` без лишних старых скриншотов.
   - Помнит контекст между перезапусками (до 6 / 12 / 20 ходов на выбор) и сбрасывается одной кнопкой в меню-баре или голосовой командой **«новый диалог»** / **«сбрось контекст»**.
@@ -42,7 +46,7 @@
 - **Mac на Apple Silicon** (M1–M5; рекомендуется 16 ГБ RAM для комфортной работы WhisperKit + браузера).
 - **macOS 26.0+** (полный нативный Liquid Glass) и **Command Line Tools / Xcode** с macOS 26+ SDK и Swift 6.
   > Полный Xcode не обязателен — проект собирается чистыми Command Line Tools (`xcode-select --install`).
-- Активная подписка **ChatGPT Plus / Pro / Team** (вход через встроенный OAuth PKCE или авто-импорт существующей сессии `~/.codex/auth.json`).
+- Активная подписка **ChatGPT Plus / Pro / Team** (встроенный OAuth PKCE или авто-импорт `~/.codex/auth.json`) и/или **OpenCode Go** (авто-импорт из OpenCode CLI или Personal API Key).
 
 ---
 

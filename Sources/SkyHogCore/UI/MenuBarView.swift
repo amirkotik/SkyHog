@@ -132,14 +132,83 @@ struct MenuBarView: View {
                 )
             }
 
-            // Compact Readiness Rows
+            // Compact Readiness & Quick Model Switcher
             VStack(spacing: 4) {
+                // 1-Click Model Picker across ChatGPT Plus & OpenCode Go
+                Menu {
+                    Section("ChatGPT Plus" + (appState.authSession == nil ? " (не подключён)" : "")) {
+                        ForEach(appState.chatGPTModels) { model in
+                            Button {
+                                appState.settings.primaryModel = model.slug
+                            } label: {
+                                if appState.settings.primaryModel == model.slug {
+                                    Label(model.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(model.displayName)
+                                }
+                            }
+                        }
+                    }
+
+                    Section("OpenCode Go" + (appState.openCodeSession == nil ? " (не подключён)" : "")) {
+                        ForEach(appState.openCodeModels) { model in
+                            Button {
+                                appState.settings.primaryModel = model.slug
+                            } label: {
+                                let label = model.supportsImages ? model.displayName : "\(model.displayName) (текст)"
+                                if appState.settings.primaryModel == model.slug {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button("Настройки подписок…") {
+                        openSettingsWindow()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: appState.activePrimaryProvider == .openCodeGo ? "bolt.horizontal.fill" : "sparkles")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(appState.isPrimaryProviderConnected ? SkyHogColors.accentStart : SkyHogColors.warning)
+                            .frame(width: 15)
+                        Text("Модель")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(appState.displayName(forModelSlug: appState.settings.primaryModel))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(appState.isPrimaryProviderConnected ? .secondary : SkyHogColors.warning)
+                            .lineLimit(1)
+                        AppleBadgePill(
+                            text: appState.activePrimaryProvider.shortBadge,
+                            tint: appState.isPrimaryProviderConnected ? SkyHogColors.accentStart : SkyHogColors.warning
+                        )
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+
                 readinessRow(
                     icon: "person.crop.circle.badge.checkmark",
-                    title: "ChatGPT",
-                    value: appState.authSession?.planDisplayBadge ?? "Не подключён",
-                    ok: appState.authSession != nil
+                    title: "Подписки",
+                    value: providersSummaryLabel,
+                    ok: appState.isPrimaryProviderConnected
                 ) {
+                    appState.selectedSettingsTab = .aiAndVoice
                     openSettingsWindow()
                 }
 
@@ -149,6 +218,7 @@ struct MenuBarView: View {
                     value: appState.sttState.shortLabel,
                     ok: appState.sttState.isReadyForVoice
                 ) {
+                    appState.selectedSettingsTab = .aiAndVoice
                     openSettingsWindow()
                 }
 
@@ -261,9 +331,18 @@ struct MenuBarView: View {
         return "Контекст: \(count) \(word)"
     }
 
+    private var providersSummaryLabel: String {
+        switch (appState.authSession != nil, appState.openCodeSession != nil) {
+        case (true, true): return "ChatGPT + Go"
+        case (true, false): return "ChatGPT Plus"
+        case (false, true): return "OpenCode Go"
+        case (false, false): return "Не подключены"
+        }
+    }
+
     private var statusColor: Color {
         if appState.isPaused { return SkyHogColors.warning }
-        if appState.authSession == nil || !appState.permissions.status.allCoreGranted {
+        if !appState.isPrimaryProviderConnected || !appState.permissions.status.allCoreGranted {
             return SkyHogColors.warning
         }
         return SkyHogColors.success
@@ -271,7 +350,9 @@ struct MenuBarView: View {
 
     private var statusSubtitle: String {
         if appState.isPaused { return "На паузе" }
-        if appState.authSession == nil { return "Войдите в ChatGPT Plus" }
+        if !appState.isPrimaryProviderConnected {
+            return "Подключите \(appState.activePrimaryProvider.displayName)"
+        }
         if !appState.permissions.status.allCoreGranted { return "Выдайте права macOS" }
         return "Зажмите \(appState.settings.triggerMode.shortBadge) для команды"
     }

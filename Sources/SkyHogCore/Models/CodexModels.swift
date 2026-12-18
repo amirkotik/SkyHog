@@ -42,15 +42,137 @@ struct CodexAuthSession: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - ChatGPT Codex Model Catalog
+// MARK: - AI Provider & OpenCode Go Session Models
+
+enum AIProviderKind: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case chatGPTPlus = "chatgpt_plus"
+    case openCodeGo = "opencode_go"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .chatGPTPlus: return "ChatGPT Plus"
+        case .openCodeGo: return "OpenCode Go"
+        }
+    }
+
+    var shortBadge: String {
+        switch self {
+        case .chatGPTPlus: return "ChatGPT"
+        case .openCodeGo: return "Go"
+        }
+    }
+}
+
+enum OpenCodeWireProtocol: String, Codable, Equatable, Hashable, Sendable {
+    case openAIChatCompletions = "chat-completions"
+    case openAIResponses = "responses"
+    case anthropicMessages = "messages"
+    case googleGenerateContent = "generate-content"
+
+    var defaultBaseURL: String {
+        switch self {
+        case .openAIChatCompletions, .openAIResponses:
+            return "https://opencode.ai/inference/go/openai/v1"
+        case .anthropicMessages:
+            return "https://opencode.ai/inference/go/anthropic/v1"
+        case .googleGenerateContent:
+            return "https://opencode.ai/inference/go/google/v1beta"
+        }
+    }
+}
+
+enum OpenCodeAuthSource: String, Codable, Sendable {
+    case openCodeCLI = "opencode_cli"
+    case apiKey = "api_key"
+    case environment = "env"
+
+    var displayName: String {
+        switch self {
+        case .openCodeCLI: return "OpenCode CLI (~/.local/share/opencode)"
+        case .apiKey: return "API-ключ OpenCode Console"
+        case .environment: return "Переменная OPENCODE_API_KEY"
+        }
+    }
+}
+
+struct OpenCodeAuthSession: Codable, Equatable, Sendable {
+    var accessToken: String
+    var refreshToken: String?
+    var accountId: String?
+    var orgId: String?
+    var orgName: String?
+    var email: String?
+    var serverURL: String
+    var expiresAt: Date?
+    var lastRefresh: Date
+    var source: OpenCodeAuthSource
+
+    var isExpiringSoon: Bool {
+        guard let expiresAt else { return false }
+        return Date().addingTimeInterval(120) >= expiresAt
+    }
+
+    var planDisplayBadge: String {
+        if let org = orgName, !org.isEmpty {
+            return "OpenCode Go • \(org)"
+        }
+        return "OpenCode Go"
+    }
+}
+
+// MARK: - Unified Model Catalog (ChatGPT Plus + OpenCode Go)
 
 struct CodexModelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: String { slug }
+    /// Selection identifier (`"gpt-6.2-sol"` for ChatGPT Plus, `"opencode-go/deepseek-v4.1-flash"` for OpenCode Go).
     let slug: String
     let displayName: String
     let description: String
     let contextWindow: Int?
     let supportsImages: Bool
+    let provider: AIProviderKind
+    let wireProtocol: OpenCodeWireProtocol
+    let apiBaseURL: String?
+    let supportsTools: Bool
+    let supportsReasoning: Bool
+
+    init(
+        slug: String,
+        displayName: String,
+        description: String,
+        contextWindow: Int?,
+        supportsImages: Bool,
+        provider: AIProviderKind = .chatGPTPlus,
+        wireProtocol: OpenCodeWireProtocol = .openAIResponses,
+        apiBaseURL: String? = nil,
+        supportsTools: Bool = true,
+        supportsReasoning: Bool = true
+    ) {
+        self.slug = slug
+        self.displayName = displayName
+        self.description = description
+        self.contextWindow = contextWindow
+        self.supportsImages = supportsImages
+        self.provider = provider
+        self.wireProtocol = wireProtocol
+        self.apiBaseURL = apiBaseURL
+        self.supportsTools = supportsTools
+        self.supportsReasoning = supportsReasoning
+    }
+
+    /// Raw model ID expected by the upstream provider API (strips `"opencode-go/"` prefix).
+    var upstreamModelId: String {
+        if slug.hasPrefix("opencode-go/") {
+            return String(slug.dropFirst("opencode-go/".count))
+        }
+        return slug
+    }
+
+    static func provider(forModelSlug slug: String) -> AIProviderKind {
+        slug.hasPrefix("opencode-go/") ? .openCodeGo : .chatGPTPlus
+    }
 
     static let defaultCatalog: [CodexModelInfo] = [
         CodexModelInfo(
@@ -80,6 +202,100 @@ struct CodexModelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
             description: "Сверхбыстрая экономичная модель",
             contextWindow: 272_000,
             supportsImages: true
+        )
+    ]
+
+    /// Curated live-verified OpenCode Go fallback catalog (refreshed live from `https://opencode.ai/inference/go/v1/models`).
+    static let openCodeGoDefaultCatalog: [CodexModelInfo] = [
+        CodexModelInfo(
+            slug: "opencode-go/deepseek-v4.1-flash",
+            displayName: "DeepSeek V4.1 Flash",
+            description: "Быстрая мультимодальная модель для Computer Use и агентских задач",
+            contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIChatCompletions
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/deepseek-v4.1-flash-fast",
+            displayName: "DeepSeek V4.1 Flash Fast",
+            description: "Ускоренная версия DeepSeek V4.1 Flash для мгновенного отклика",
+            contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIChatCompletions
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/kimi-k3.1-pro",
+            displayName: "Kimi K3.1 Pro",
+            description: "Флагманская визуальная модель Moonshot AI (1M контекст)",
+            contextWindow: 1_048_576,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIChatCompletions
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/glm-5.4",
+            displayName: "GLM-5.4",
+            description: "Флагманская визуальная модель Zhipu AI для агентских сценариев",
+            contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIChatCompletions
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/minimax-m4",
+            displayName: "MiniMax M4",
+            description: "Сильная мультимодальная модель с поддержкой инструментов",
+            contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIChatCompletions
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/qwen4-max",
+            displayName: "Qwen4 Max",
+            description: "Флагманская визуальная модель Qwen для сложных задач",
+            contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .anthropicMessages
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/claude-haiku-5-5",
+            displayName: "Claude Haiku 5.5",
+            description: "Быстрая визуальная модель Anthropic в подписке OpenCode Go",
+            contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .anthropicMessages
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/gpt-6-luna",
+            displayName: "GPT-6 Luna (Go)",
+            description: "Быстрая модель OpenAI в подписке OpenCode Go",
+            contextWindow: 1_050_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIResponses
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/grok-4.7",
+            displayName: "Grok 4.7",
+            description: "Мультимодальная модель xAI в подписке OpenCode Go",
+            contextWindow: 500_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIResponses
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/gemini-4-argon",
+            displayName: "Gemini 4 Argon",
+            description: "Визуальная модель Google Gemini в подписке OpenCode Go",
+            contextWindow: 1_048_576,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .googleGenerateContent
         )
     ]
 }

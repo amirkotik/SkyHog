@@ -3,7 +3,7 @@ import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "Основные"
-    case aiAndVoice = "ChatGPT и Голос"
+    case aiAndVoice = "ИИ и Голос"
     case history = "История"
 
     var id: String { rawValue }
@@ -209,9 +209,10 @@ struct SettingsView: View {
 
     private var aiAndVoicePane: some View {
         @Bindable var settings = appState.settings
+        @Bindable var state = appState
 
         return Form {
-            Section("Аккаунт ChatGPT Plus") {
+            Section("Подписка ChatGPT Plus") {
                 if let session = appState.authSession {
                     HStack(spacing: 12) {
                         ZStack {
@@ -263,6 +264,80 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Подписка OpenCode Go") {
+                if let ocSession = appState.openCodeSession {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(LinearGradient(colors: [Color.indigo, Color.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: "bolt.horizontal.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                Text(ocSession.email ?? ocSession.orgName ?? "Аккаунт OpenCode")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                AppleBadgePill(text: ocSession.planDisplayBadge, tint: SkyHogColors.success)
+                            }
+                            Text("\(ocSession.source.displayName) • \(appState.openCodeModels.count) моделей")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Обновить") {
+                            Task { await appState.importOpenCodeGoFromCLI() }
+                        }
+                        .skyHogGlassButton(prominent: false)
+                        .help("Перечитать актуальный токен из OpenCode CLI")
+
+                        Button("Выйти", role: .destructive) {
+                            Task { await appState.signOutOpenCodeGo() }
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await appState.importOpenCodeGoFromCLI() }
+                            } label: {
+                                Label("Подключить из OpenCode CLI", systemImage: "bolt.horizontal.fill")
+                            }
+                            .skyHogGlassButton(prominent: true)
+
+                            Button("Консоль opencode.ai") {
+                                if let url = URL(string: "https://opencode.ai/console") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .skyHogGlassButton(prominent: false)
+                        }
+
+                        HStack(spacing: 8) {
+                            SecureField("Или введите API-ключ OpenCode (oc_sk_…)", text: $state.openCodeAPIKeyDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit {
+                                    Task { await appState.saveOpenCodeGoAPIKey() }
+                                }
+                            Button("Сохранить") {
+                                Task { await appState.saveOpenCodeGoAPIKey() }
+                            }
+                            .skyHogGlassButton(prominent: false)
+                            .disabled(appState.openCodeAPIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+
+                        Text("Автоматически подхватывает подписку из ~/.local/share/opencode/opencode.db или Personal API Key.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let ocErr = appState.openCodeErrorMessage {
+                    Text(ocErr).font(.caption).foregroundStyle(SkyHogColors.danger)
+                }
+            }
+
             Section("Контекст между запросами") {
                 Toggle("Сохранять контекст диалога между командами", isOn: $settings.keepConversationContext)
 
@@ -297,15 +372,38 @@ struct SettingsView: View {
 
             Section("Модели Computer Use") {
                 Picker("Основная модель", selection: $settings.primaryModel) {
-                    ForEach(appState.availableModels) { model in
-                        Text("\(model.displayName) (\(model.slug))").tag(model.slug)
+                    Section("ChatGPT Plus") {
+                        ForEach(appState.chatGPTModels) { model in
+                            Text(modelPickerLabel(model)).tag(model.slug)
+                        }
+                    }
+                    Section("OpenCode Go") {
+                        ForEach(appState.openCodeModels) { model in
+                            Text(modelPickerLabel(model)).tag(model.slug)
+                        }
                     }
                 }
 
                 Picker("Модель эскалации", selection: $settings.escalationModel) {
-                    ForEach(appState.availableModels) { model in
-                        Text("\(model.displayName) (\(model.slug))").tag(model.slug)
+                    Section("ChatGPT Plus") {
+                        ForEach(appState.chatGPTModels) { model in
+                            Text(modelPickerLabel(model)).tag(model.slug)
+                        }
                     }
+                    Section("OpenCode Go") {
+                        ForEach(appState.openCodeModels) { model in
+                            Text(modelPickerLabel(model)).tag(model.slug)
+                        }
+                    }
+                }
+
+                if !appState.isPrimaryProviderConnected {
+                    Label(
+                        "Выбрана модель \(appState.activePrimaryProvider.displayName) — подключите эту подписку выше.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(SkyHogColors.warning)
                 }
 
                 Picker("Скорость / Рассуждение", selection: $settings.reasoningEffort) {
@@ -326,7 +424,8 @@ struct SettingsView: View {
                             Label("Обновить модели", systemImage: "arrow.clockwise")
                         }
                     }
-                    .disabled(appState.authSession == nil || appState.isRefreshingModels)
+                    .skyHogGlassButton(prominent: false)
+                    .disabled(appState.isRefreshingModels)
                 }
             }
 
@@ -421,7 +520,12 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("ChatGPT и Голос")
+        .navigationTitle("ИИ и Голос")
+    }
+
+    private func modelPickerLabel(_ model: CodexModelInfo) -> String {
+        let visionTag = model.supportsImages ? "" : " • без зрения"
+        return "\(model.displayName) (\(model.upstreamModelId))\(visionTag)"
     }
 
     // MARK: - 3. History
