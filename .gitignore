@@ -1,0 +1,80 @@
+# =============================================================================
+# macOS
+# =============================================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+Icon?
+
+# =============================================================================
+# Swift Package Manager & Xcode
+# =============================================================================
+.build/
+.swiftpm/
+Packages/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xccheckout
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM/
+*.dSYM
+
+# =============================================================================
+# Build & Distribution Artifacts
+# =============================================================================
+dist/
+build/
+*.app/
+*.dmg
+*.pkg
+*.zip
+*.iconset/
+
+# =============================================================================
+# Secrets, Certificates, Tokens & User Data (NEVER commit!)
+# =============================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.mobileprovision
+*.provisionprofile
+auth.json
+session.json
+history.json
+conversation_context.json
+*.log
+
+# =============================================================================
+# Local ML / CoreML Models & Caches
+# =============================================================================
+/Models/
+*.mlmodelc/
+*.mlpackage/
+.cache/
+
+# =============================================================================
+# Editors & IDEs
+# =============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

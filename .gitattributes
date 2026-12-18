@@ -1,0 +1,16 @@
+# Automatically normalize text line endings to LF
+* text=auto eol=lf
+
+# Source code & documentation
+*.swift text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.plist text eol=lf
+*.sh text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.icns binary
+*.pdf binary
