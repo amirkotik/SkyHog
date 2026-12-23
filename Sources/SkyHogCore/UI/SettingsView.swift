@@ -101,37 +101,49 @@ struct SettingsView: View {
                         appState.permissions.revealAppInFinder()
                     }
                     .skyHogGlassButton(prominent: false)
-                    Button("Клавиатура (Fn)…") {
-                        appState.permissions.openKeyboardSettings()
-                    }
-                    .skyHogGlassButton(prominent: false)
                 }
             }
 
             Section("Активация и интерфейс") {
-                Picker("Клавиша Push-to-Talk", selection: $settings.triggerMode) {
-                    ForEach(TriggerMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Единое сочетание активации")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Короткое нажатие — Live-сессия Skydive (слушает постоянно + текст); удержание — быстрый голос.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                }
-                .onChange(of: settings.triggerMode) { _, _ in
-                    appState.applyMonitorSettings()
+                    Spacer()
+                    AppleBadgePill(text: "⌥ Space", tint: SkyHogColors.accentStart)
                 }
 
+                Toggle("Постоянное прослушивание в сессии (как в OpenAI Skydive)", isOn: $settings.alwaysListenInSession)
+
+                Toggle("Включать Live-прослушивание сразу при запуске SkyHog", isOn: $settings.autoStartLiveListening)
+                    .onChange(of: settings.autoStartLiveListening) { _, enabled in
+                        if enabled && !appState.isLiveSessionActive && !appState.isPaused {
+                            appState.startLiveSession(focusTextField: false)
+                        }
+                    }
+
+                Text("Пока Live-панель открыта, просто говорите команды и правки («стоп», «пауза», «левее», «отбой») без нажатий клавиш. Клик по микрофону или закрытие панели сразу освобождает Bluetooth A2DP.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 HStack {
-                    Text("Порог удержания Fn")
+                    Text("Удержание ⌥Space для голоса")
                     Slider(
                         value: Binding(
-                            get: { Double(settings.fnHoldThresholdMs) },
+                            get: { Double(settings.optionSpaceHoldThresholdMs) },
                             set: {
-                                settings.fnHoldThresholdMs = Int($0)
+                                settings.optionSpaceHoldThresholdMs = Int($0)
                                 appState.applyMonitorSettings()
                             }
                         ),
-                        in: 80...300,
+                        in: 140...360,
                         step: 10
                     )
-                    Text("\(settings.fnHoldThresholdMs) мс")
+                    Text("\(settings.optionSpaceHoldThresholdMs) мс")
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .frame(width: 48, alignment: .trailing)
@@ -143,27 +155,84 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("Горизонтальное выравнивание HUD", selection: $settings.hudHorizontalAlignment) {
+                    ForEach(HUDHorizontalAlignment.allCases) { align in
+                        Text(align.displayName).tag(align)
+                    }
+                }
+
+                Picker("Скорость курсора (Mouse Speed)", selection: $settings.mouseSpeed) {
+                    ForEach(MouseSpeed.allCases) { speed in
+                        Text(speed.displayName).tag(speed)
+                    }
+                }
+                .onChange(of: settings.mouseSpeed) { _, _ in
+                    appState.applyMonitorSettings()
+                }
+
+                Picker("Инструменты агента", selection: $settings.toolPolicy) {
+                    ForEach(ToolExecutionPolicy.allCases) { policy in
+                        Text(policy.displayName).tag(policy)
+                    }
+                }
+
+                Text(settings.toolPolicy.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle("Показывать AI-курсор с бейджем действия (как в Skydive)", isOn: $settings.showAICursor)
+                    .onChange(of: settings.showAICursor) { _, _ in
+                        appState.applyMonitorSettings()
+                    }
+
                 Toggle("Тихие системные звуки отклика", isOn: $settings.subtleSoundFeedback)
                 Toggle("Запускать при входе в macOS", isOn: $settings.launchAtLogin)
             }
 
-            Section("Безопасность и диагностика") {
+            Section("Безопасность, Privacy Shield и диагностика") {
                 Picker("Подтверждение действий", selection: $settings.safetyMode) {
                     ForEach(SafetyMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
 
-                Toggle("Стоп агента при движении физической мыши (Kill-Switch)", isOn: $settings.mouseTakeoverKillSwitch)
+                Toggle("Мягкая пауза при движении физической мыши", isOn: $settings.mouseTakeoverKillSwitch)
                     .onChange(of: settings.mouseTakeoverKillSwitch) { _, _ in
                         appState.applyMonitorSettings()
                     }
 
-                Toggle("Метки элементов Set-of-Mark (#id) на скриншотах", isOn: $settings.useSetOfMark)
+                Toggle("Двойной Escape для экстренной остановки (одиночный Esc не мешает меню)", isOn: $settings.doubleEscapeToStop)
+                    .onChange(of: settings.doubleEscapeToStop) { _, _ in
+                        appState.applyMonitorSettings()
+                    }
+
+                Toggle("Метки элементов Set-of-Mark (#id) + Vision OCR", isOn: $settings.useSetOfMark)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Privacy Shield — скрывать окна от скриншотов и Accessibility:")
+                        .font(.system(size: 12, weight: .medium))
+                    TextField(
+                        "Через запятую: 1Password, Passwords, Keychain Access…",
+                        text: Binding(
+                            get: { settings.privacyExcludedApps.joined(separator: ", ") },
+                            set: { raw in
+                                settings.privacyExcludedApps = raw
+                                    .components(separatedBy: ",")
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                            }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5))
+                    Text("Окна этих приложений вырезаются прямо в ScreenCaptureKit и физически не попадают в модель.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 HStack {
                     Label(
-                        appState.isEventTapActive ? "Перехват Fn активен" : "Перехват Fn не запущен",
+                        appState.isEventTapActive ? "Перехват ⌥Space активен" : "Перехват ⌥Space не запущен",
                         systemImage: appState.isEventTapActive ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                     )
                     .foregroundStyle(appState.isEventTapActive ? SkyHogColors.success : SkyHogColors.warning)
@@ -172,7 +241,7 @@ struct SettingsView: View {
                         NSWorkspace.shared.activateFileViewerSelecting([SkyHogLogger.logFileURL])
                     }
                     .skyHogGlassButton(prominent: false)
-                    Button("Перезапустить Fn") {
+                    Button("Перезапустить перехват") {
                         appState.ensureMonitorRunning()
                         appState.fnKeyMonitor.restart()
                     }
@@ -370,31 +439,50 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Модели Computer Use") {
+            Section("Модели Computer Use (OpenCode Go + ChatGPT Plus)") {
                 Picker("Основная модель", selection: $settings.primaryModel) {
-                    Section("ChatGPT Plus") {
-                        ForEach(appState.chatGPTModels) { model in
+                    Section("OpenCode Go (рекомендуется)") {
+                        ForEach(appState.openCodeModels) { model in
                             Text(modelPickerLabel(model)).tag(model.slug)
                         }
                     }
-                    Section("OpenCode Go") {
-                        ForEach(appState.openCodeModels) { model in
+                    Section("ChatGPT Plus") {
+                        ForEach(appState.chatGPTModels) { model in
                             Text(modelPickerLabel(model)).tag(model.slug)
                         }
                     }
                 }
 
-                Picker("Модель эскалации", selection: $settings.escalationModel) {
-                    Section("ChatGPT Plus") {
-                        ForEach(appState.chatGPTModels) { model in
-                            Text(modelPickerLabel(model)).tag(model.slug)
-                        }
-                    }
+                Picker("Модель эскалации (при застревании)", selection: $settings.escalationModel) {
                     Section("OpenCode Go") {
                         ForEach(appState.openCodeModels) { model in
                             Text(modelPickerLabel(model)).tag(model.slug)
                         }
                     }
+                    Section("ChatGPT Plus") {
+                        ForEach(appState.chatGPTModels) { model in
+                            Text(modelPickerLabel(model)).tag(model.slug)
+                        }
+                    }
+                }
+
+                Picker("Режим скорости (Skydive Tiers)", selection: $settings.speedMode) {
+                    ForEach(ExecutionSpeedMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Text(settings.speedMode.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Picker("Режим работы по умолчанию", selection: $settings.operationMode) {
+                    ForEach(AgentOperationMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .onChange(of: settings.operationMode) { _, newValue in
+                    appState.activeOperationMode = newValue
                 }
 
                 if !appState.isPrimaryProviderConnected {
@@ -406,15 +494,18 @@ struct SettingsView: View {
                     .foregroundStyle(SkyHogColors.warning)
                 }
 
-                Picker("Скорость / Рассуждение", selection: $settings.reasoningEffort) {
+                Picker("Глубина рассуждения (Balanced/Thorough)", selection: $settings.reasoningEffort) {
                     ForEach(ReasoningEffort.allCases) { effort in
                         Text(effort.displayName).tag(effort)
                     }
                 }
 
                 HStack {
-                    Stepper("Макс. шагов: \(settings.maxStepsPerTask)", value: $settings.maxStepsPerTask, in: 5...30)
+                    Stepper("Макс. шагов: \(settings.maxStepsPerTask)", value: $settings.maxStepsPerTask, in: 5...35)
                     Spacer()
+                    if !appState.lastCacheHitSummary.isEmpty {
+                        AppleBadgePill(text: appState.lastCacheHitSummary, tint: SkyHogColors.success)
+                    }
                     Button {
                         Task { await appState.refreshAvailableModels() }
                     } label: {
@@ -429,36 +520,58 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Голос (WhisperKit на Apple Neural Engine)") {
+            Section("MCP-серверы (локальные и удалённые инструменты)") {
+                Toggle("Подключать MCP из ~/.config/opencode/opencode.json и SkyHog mcp.json", isOn: $settings.mcpEnabled)
+                    .onChange(of: settings.mcpEnabled) { _, _ in
+                        Task { await appState.reloadMCPServers() }
+                    }
+
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(appState.sttState.shortLabel)
-                            .font(.system(size: 13, weight: .semibold))
-                        if case .downloading(let progress, let status) = appState.sttState {
-                            ProgressView(value: progress)
-                            Text(status).font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text("Кэш: \(ByteCountFormatter.string(fromByteCount: appState.cachedModelSizeBytes, countStyle: .file)) • Выгрузка при простое: \(settings.idleUnloadMinutes) мин")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(appState.mcpTools.isEmpty
+                             ? "Активных MCP-инструментов: 0"
+                             : "Подключено серверов: \(appState.mcpConnectedServers.count)/\(appState.mcpServers.count) • Инструментов: \(appState.mcpTools.count)")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Конфиг: ~/.config/opencode/opencode.json или ~/Library/Application Support/SkyHog/mcp.json")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Прогреть") {
-                        Task { await appState.prepareSelectedSTTModel() }
+                    Button {
+                        Task { await appState.reloadMCPServers() }
+                    } label: {
+                        if appState.isReloadingMCP {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Перезагрузить MCP", systemImage: "arrow.clockwise")
+                        }
                     }
-                    Button("Очистить", role: .destructive) {
-                        Task { await appState.clearSTTCache() }
-                    }
+                    .skyHogGlassButton(prominent: false)
+                    .disabled(!settings.mcpEnabled || appState.isReloadingMCP)
                 }
+            }
 
-                Picker("Модель голоса", selection: $settings.sttPreset) {
-                    ForEach(STTModelPreset.allCases) { preset in
-                        Text("\(preset.displayName) (~\(preset.approximateSizeMB) МБ)").tag(preset)
+            Section("Голос (Apple Speech — встроенный, без нагрева)") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(appState.sttState.shortLabel)
+                                .font(.system(size: 13, weight: .semibold))
+                            AppleBadgePill(text: "Мгновенный", tint: SkyHogColors.success)
+                        }
+                        Text("Нативный движок macOS: отклик ~100 мс, 0 МБ в RAM, без нагрева ноутбука, со словарём установленных приложений.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                }
-                .onChange(of: settings.sttPreset) { _, _ in
-                    Task { await appState.prepareSelectedSTTModel() }
+                    Spacer()
+                    Button(appState.isLiveSessionActive ? "Выкл. Live" : "Вкл. Live") {
+                        if appState.isLiveSessionActive {
+                            appState.endLiveSession()
+                        } else {
+                            appState.startLiveSession(focusTextField: false)
+                        }
+                    }
+                    .skyHogGlassButton(prominent: !appState.isLiveSessionActive)
                 }
 
                 Picker("Язык распознавания", selection: $settings.sttLanguage) {
@@ -469,11 +582,20 @@ struct SettingsView: View {
 
                 Toggle("Принудительно писать с микрофона Mac (не использовать микрофон наушников)", isOn: $settings.avoidBluetoothMicSwitch)
 
-                Picker("Выгружать из RAM при простое", selection: $settings.idleUnloadMinutes) {
-                    Text("15 мин").tag(15)
-                    Text("30 мин").tag(30)
-                    Text("60 мин").tag(60)
-                    Text("Не выгружать").tag(0)
+                if appState.cachedModelSizeBytes > 0 {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Старый кэш WhisperKit на диске")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text("Занимает \(ByteCountFormatter.string(fromByteCount: appState.cachedModelSizeBytes, countStyle: .file)) — больше не используется.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Удалить кэш", role: .destructive) {
+                            Task { await appState.clearSTTCache() }
+                        }
+                    }
                 }
             }
 
@@ -556,7 +678,7 @@ struct SettingsView: View {
                 ContentUnavailableView(
                     "История пока пуста",
                     systemImage: "clock",
-                    description: Text("Зажмите Fn и скажите задачу — шаги появятся здесь.")
+                    description: Text("Нажмите или удерживайте ⌥Space — шаги появятся здесь.")
                 )
             } else {
                 List(filtered) { item in

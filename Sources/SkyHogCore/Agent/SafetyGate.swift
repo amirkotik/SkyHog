@@ -22,9 +22,9 @@ enum SafetyGate {
 
     private static let sensitiveButtonKeywords: [String] = [
         "удалить", "оплатить", "купить", "подтвердить оплату", "перевести",
-        "отправить", "стереть", "очистить корзину",
+        "отправить", "опубликовать", "стереть", "очистить корзину",
         "delete", "remove permanently", "pay", "checkout", "purchase",
-        "confirm order", "empty trash", "erase"
+        "confirm order", "submit order", "publish", "send message", "empty trash", "erase"
     ]
 
     private static let sensitiveAppleScriptKeywords: [String] = [
@@ -114,15 +114,16 @@ enum SafetyGate {
             }
             return nil
 
-        case "ax_click":
+        case "ax_click", "click":
             guard mode != .autonomous, let el = targetElement else { return nil }
             let combined = "\(el.title) \(el.valuePreview)".lowercased()
             if sensitiveButtonKeywords.contains(where: { combined.contains($0) }) {
+                let displayTitle = el.title.isEmpty ? el.role : el.title
                 return ConfirmationRequest(
                     toolName: call.name,
-                    title: "Нажать «\(el.title)»?",
-                    detail: "\(el.role) #\(el.id)",
-                    reason: "Действие выглядит как удаление, оплата или отправка.",
+                    title: "Нажать «\(displayTitle)»?",
+                    detail: el.id > 0 ? "\(el.role) #\(el.id)" : "\(el.role)",
+                    reason: "Действие выглядит как удаление, оплата, публикация или отправка.",
                     riskLevel: .high
                 )
             }

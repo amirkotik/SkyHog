@@ -32,10 +32,14 @@ public struct SkyHogRootScene: Scene {
 
     private var menuBarSymbolName: String {
         switch appState.hudPhase {
-        case .listening:
+        case .listening, .steering:
             return "waveform.circle.fill"
+        case .commandInput:
+            return "text.bubble.fill"
+        case .paused:
+            return "pause.circle.fill"
         case .transcribing, .thinking, .executing:
-            return "sparkles"
+            return appState.activeOperationMode == .guide ? "scribble.variable" : "sparkles"
         case .awaitingConfirmation:
             return "exclamationmark.shield.fill"
         default:

@@ -30,34 +30,49 @@ struct DisplayGeometry: Equatable, Sendable {
 /// Unified coordinate mapper between VLM image pixels, CoreGraphics/AX logical points (Top-Left),
 /// and AppKit window coordinates (Bottom-Left).
 enum CoordinateMapper {
-    static func activeDisplayGeometry(maxImageDimension: CGFloat = 1470) -> DisplayGeometry {
-        // Choose display containing the mouse cursor or fallback to main display.
-        let cursorCG = CGEvent(source: nil)?.location ?? .zero
-        var displayCount: UInt32 = 0
-        var targetID = CGMainDisplayID()
+    static func activeDisplayGeometry(
+        maxImageDimension: CGFloat = 1470,
+        preferredDisplayID: CGDirectDisplayID? = nil
+    ) -> DisplayGeometry {
+        var targetID = preferredDisplayID ?? CGMainDisplayID()
 
-        var matchingID: CGDirectDisplayID = 0
-        if CGGetDisplaysWithPoint(cursorCG, 1, &matchingID, &displayCount) == .success, displayCount > 0 {
-            targetID = matchingID
+        if preferredDisplayID == nil {
+            // Choose display containing the mouse cursor or fallback to main display.
+            let cursorCG = CGEvent(source: nil)?.location ?? .zero
+            var displayCount: UInt32 = 0
+            var matchingID: CGDirectDisplayID = 0
+            if CGGetDisplaysWithPoint(cursorCG, 1, &matchingID, &displayCount) == .success, displayCount > 0 {
+                targetID = matchingID
+            }
         }
 
-        let logicalBounds = CGDisplayBounds(targetID)
+        return geometry(forDisplayID: targetID, maxImageDimension: maxImageDimension)
+    }
+
+    static func geometry(forDisplayID displayID: CGDirectDisplayID, maxImageDimension: CGFloat = 1470) -> DisplayGeometry {
+        let logicalBounds = CGDisplayBounds(displayID)
         let physicalSize: CGSize
-        if let mode = CGDisplayCopyDisplayMode(targetID) {
+        if let mode = CGDisplayCopyDisplayMode(displayID) {
             physicalSize = CGSize(width: mode.pixelWidth, height: mode.pixelHeight)
         } else {
             physicalSize = CGSize(width: logicalBounds.width * 2, height: logicalBounds.height * 2)
         }
-
-        // Aim for exact 1:1 logical point dimensions unless display is huge (>1470pt wide).
         let imageSize = computeTargetImageSize(logicalSize: logicalBounds.size, maxDimension: maxImageDimension)
-
         return DisplayGeometry(
-            displayID: targetID,
+            displayID: displayID,
             logicalBounds: logicalBounds,
             physicalSize: physicalSize,
             imageSize: imageSize
         )
+    }
+
+    static func onlineDisplayIDs() -> [CGDirectDisplayID] {
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success, count > 0 else {
+            return [CGMainDisplayID()]
+        }
+        return Array(ids.prefix(Int(count)))
     }
 
     static func computeTargetImageSize(logicalSize: CGSize, maxDimension: CGFloat = 1470) -> CGSize {

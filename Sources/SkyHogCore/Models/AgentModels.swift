@@ -4,10 +4,13 @@ import Foundation
 
 enum HUDPhase: Equatable, Sendable {
     case hidden
+    case commandInput
     case listening
+    case steering
     case transcribing
     case thinking
     case executing
+    case paused
     case awaitingConfirmation
     case completed
     case notice
@@ -18,15 +21,21 @@ enum StepKind: String, Codable, Sendable {
     case thinking
     case inspectUI
     case screenshot
+    case zoom
     case click
+    case draw
+    case batch
     case type
     case hotkey
     case scroll
     case openApp
+    case window
+    case annotate
     case applescript
     case shortcut
     case shell
     case clipboard
+    case mcp
     case wait
     case response
 
@@ -35,15 +44,21 @@ enum StepKind: String, Codable, Sendable {
         case .thinking: return "sparkles"
         case .inspectUI: return "square.3.layers.3d"
         case .screenshot: return "eye"
+        case .zoom: return "plus.magnifyingglass"
         case .click: return "cursorarrow.click.2"
+        case .draw: return "paintbrush.pointed.fill"
+        case .batch: return "bolt.horizontal.fill"
         case .type: return "keyboard"
         case .hotkey: return "command"
         case .scroll: return "arrow.up.and.down"
         case .openApp: return "app.badge"
+        case .window: return "macwindow"
+        case .annotate: return "scribble.variable"
         case .applescript: return "applescript"
         case .shortcut: return "bolt.fill"
         case .shell: return "terminal"
         case .clipboard: return "doc.on.clipboard"
+        case .mcp: return "puzzlepiece.extension.fill"
         case .wait: return "clock"
         case .response: return "checkmark.circle.fill"
         }
@@ -230,6 +245,234 @@ enum HUDPosition: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+enum HUDHorizontalAlignment: String, CaseIterable, Identifiable, Codable, Sendable {
+    case left = "left"
+    case center = "center"
+    case right = "right"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .left: return "Слева"
+        case .center: return "По центру"
+        case .right: return "Справа"
+        }
+    }
+}
+
+/// Skydive-style execution speed tiers optimized for OpenCode Go + DeepSeek V4.1 Flash Fast.
+enum ExecutionSpeedMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case fastest = "fastest"
+    case balanced = "balanced"
+    case thorough = "thorough"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .fastest: return "Fastest (турбо)"
+        case .balanced: return "Balanced (баланс)"
+        case .thorough: return "Thorough (глубокий)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .fastest: return "Fastest"
+        case .balanced: return "Balanced"
+        case .thorough: return "Thorough"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .fastest: return "bolt.fill"
+        case .balanced: return "gauge.with.dots.needle.50percent"
+        case .thorough: return "scope"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .fastest:
+            return "Лёгкое быстрое рассуждение (low), нативное 1:1 разрешение экрана, короткие атомарные серии и 90%+ KV-кэш."
+        case .balanced:
+            return "Сбалансированное рассуждение и высокая чёткость скриншотов с Set-of-Mark + Vision OCR."
+        case .thorough:
+            return "Глубокое рассуждение (high), строгая пошаговая проверка и максимальная детализация."
+        }
+    }
+
+    var maxCaptureDimension: CGFloat {
+        switch self {
+        case .fastest: return 1470
+        case .balanced: return 1536
+        case .thorough: return 1680
+        }
+    }
+
+    var jpegQuality: CGFloat {
+        switch self {
+        case .fastest: return 0.72
+        case .balanced: return 0.76
+        case .thorough: return 0.82
+        }
+    }
+
+    var allowActionBatching: Bool {
+        self != .thorough
+    }
+}
+
+/// Skydive-style Action Mode (executes on screen) vs Guide Mode (draws arrows/circles/pins & explains without clicking).
+enum AgentOperationMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case action = "action"
+    case guide = "guide"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .action: return "Действие"
+        case .guide: return "Гид (подсказки)"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .action: return "cursorarrow.motionlines"
+        case .guide: return "scribble.variable"
+        }
+    }
+}
+
+/// Skydive-style Mouse Speed control for AI cursor gliding, dragging, and canvas drawing.
+enum MouseSpeed: String, CaseIterable, Identifiable, Codable, Sendable {
+    case smooth = "smooth"
+    case fast = "fast"
+    case instant = "instant"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .smooth: return "Плавный (как в демо Skydive)"
+        case .fast: return "Быстрый (по умолчанию)"
+        case .instant: return "Мгновенный (турбо)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .smooth: return "Плавный"
+        case .fast: return "Быстрый"
+        case .instant: return "Турбо"
+        }
+    }
+
+    var glideSteps: Int {
+        switch self {
+        case .smooth: return 10
+        case .fast: return 6
+        case .instant: return 2
+        }
+    }
+
+    var glideStepDelayUs: useconds_t {
+        switch self {
+        case .smooth: return 7_000
+        case .fast: return 5_000
+        case .instant: return 2_500
+        }
+    }
+
+    var dragStepDelayUs: useconds_t {
+        switch self {
+        case .smooth: return 12_000
+        case .fast: return 7_500
+        case .instant: return 3_500
+        }
+    }
+
+    var strokeStepDelayUs: useconds_t {
+        switch self {
+        case .smooth: return 7_500
+        case .fast: return 4_500
+        case .instant: return 2_200
+        }
+    }
+}
+
+/// Controls whether the agent operates strictly as a visual Skydive GUI operator (default)
+/// or may also invoke background shell/AppleScript tools freely.
+enum ToolExecutionPolicy: String, CaseIterable, Identifiable, Codable, Sendable {
+    case skydiveVisual = "skydive_visual"
+    case extendedWithShell = "extended_shell"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .skydiveVisual: return "Skydive (визуальный GUI, терминал только по запросу)"
+        case .extendedWithShell: return "Расширенный (GUI + Терминал / AppleScript)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .skydiveVisual: return "Skydive GUI"
+        case .extendedWithShell: return "GUI + Shell"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .skydiveVisual:
+            return "Как в OpenAI Skydive: агент работает прямо по интерфейсу и рисует курсором без скрытых bash-скриптов. Терминал открывается только если вы явно попросите CLI/git/файловую задачу."
+        case .extendedWithShell:
+            return "Разрешает агенту свободно запускать команды zsh и AppleScript наравне с визуальным управлением."
+        }
+    }
+}
+
+/// Visual drawing primitives rendered on the transparent Skydive Screen Annotation Canvas.
+enum ScreenAnnotationKind: String, Codable, Sendable {
+    case circle
+    case arrow
+    case box
+    case pin
+    case callout
+}
+
+struct ScreenAnnotationItem: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let kind: ScreenAnnotationKind
+    let cgRect: CGRect
+    let fromCGPoint: CGPoint?
+    let label: String
+    let stepNumber: Int?
+    let colorHex: String?
+
+    init(
+        id: UUID = UUID(),
+        kind: ScreenAnnotationKind,
+        cgRect: CGRect,
+        fromCGPoint: CGPoint? = nil,
+        label: String = "",
+        stepNumber: Int? = nil,
+        colorHex: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.cgRect = cgRect
+        self.fromCGPoint = fromCGPoint
+        self.label = label
+        self.stepNumber = stepNumber
+        self.colorHex = colorHex
+    }
+}
+
 enum SafetyMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case smart = "smart"
     case strict = "strict"
@@ -257,27 +500,6 @@ enum SafetyMode: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-enum TriggerMode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case fnKey = "fn"
-    case rightOption = "right_option"
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .fnKey: return "Клавиша Fn (🌐)"
-        case .rightOption: return "Правый Option (⌥)"
-        }
-    }
-
-    var shortBadge: String {
-        switch self {
-        case .fnKey: return "Fn"
-        case .rightOption: return "⌥"
-        }
-    }
-}
-
 enum STTLoadState: Equatable, Sendable {
     case notLoaded
     case downloading(progress: Double, status: String)
@@ -301,7 +523,7 @@ enum STTLoadState: Equatable, Sendable {
         case .notLoaded: return "Не загружена"
         case .downloading(let progress, _): return "Загрузка \(Int(progress * 100))%"
         case .loading: return "Подготовка…"
-        case .ready: return "Готова (Neural Engine)"
+        case .ready(let modelName): return modelName.isEmpty ? "Apple Speech" : modelName
         case .unloadedIdle: return "Спящий режим"
         case .fallbackAppleSpeech: return "Apple Speech (резерв)"
         case .error: return "Ошибка"

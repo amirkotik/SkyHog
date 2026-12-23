@@ -37,35 +37,29 @@ struct ConversationTurn: Identifiable, Codable, Equatable, Sendable {
         self.outcome = outcome
     }
 
-    /// Formats this turn into a concise, high-signal assistant message suitable for multi-turn `codex/responses` input.
-    func toAssistantMemoryText(maxChars: Int = 1400) -> String {
-        var lines: [String] = []
-
-        if !actions.isEmpty {
-            let formattedActions = actions.suffix(8).map { note -> String in
-                let mark = note.succeeded ? "ok" : "fail"
-                if note.resultSnippet.isEmpty {
-                    return "\(note.tool)(\(note.title)) [\(mark)]"
-                }
-                return "\(note.tool)(\(note.title)) [\(mark)] -> \(note.resultSnippet)"
-            }
-            lines.append("Executed steps:\n- " + formattedActions.joined(separator: "\n- "))
-        }
-
-        if let app = frontmostAppAfter, !app.isEmpty {
-            lines.append("Active app after turn: \(app)")
-        }
+    /// Formats this turn into a concise, clean assistant summary (without raw step/tool dumps that models might parrot).
+    func toAssistantMemoryText(maxChars: Int = 600) -> String {
+        var parts: [String] = []
 
         let trimmedAnswer = assistantAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedAnswer.isEmpty {
-            lines.append(trimmedAnswer)
+            parts.append(trimmedAnswer)
         } else if outcome == .succeeded {
-            lines.append("Выполнено.")
+            parts.append("Выполнено.")
         } else if outcome == .failed {
-            lines.append("Задача завершилась с ошибкой.")
+            parts.append("Задача завершилась с ошибкой.")
         }
 
-        let combined = lines.joined(separator: "\n")
+        if !actions.isEmpty {
+            let titles = actions.suffix(5).map(\.title).joined(separator: " → ")
+            parts.append("Действия: \(titles).")
+        }
+
+        if let app = frontmostAppAfter, !app.isEmpty {
+            parts.append("Активное приложение: \(app).")
+        }
+
+        let combined = parts.joined(separator: " ")
         if combined.count <= maxChars {
             return combined
         }

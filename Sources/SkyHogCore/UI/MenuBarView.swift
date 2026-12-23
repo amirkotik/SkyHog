@@ -38,6 +38,28 @@ struct MenuBarView: View {
                 SkyHogGlassContainer(spacing: 6) {
                     HStack(spacing: 6) {
                         Button {
+                            if appState.isLiveSessionActive {
+                                appState.endLiveSession()
+                            } else {
+                                appState.startLiveSession(focusTextField: false)
+                            }
+                        } label: {
+                            Image(systemName: appState.isLiveSessionActive ? (appState.isLiveMicActive ? "waveform" : "mic.slash.fill") : "waveform.badge.mic")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(appState.isLiveSessionActive ? (appState.isLiveMicActive ? SkyHogColors.success : SkyHogColors.warning) : SkyHogColors.accentStart)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .skyHogLiquidGlass(
+                            in: Circle(),
+                            tint: appState.isLiveMicActive ? SkyHogColors.success.opacity(0.18) : nil,
+                            interactive: true,
+                            floatingShadow: false
+                        )
+                        .help(appState.isLiveSessionActive ? "Завершить постоянное прослушивание (Skydive Live)" : "Включить постоянное прослушивание (Skydive Live)")
+
+                        Button {
                             appState.isPaused.toggle()
                         } label: {
                             Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
@@ -68,11 +90,11 @@ struct MenuBarView: View {
 
             // Liquid Glass Capsule Command Bar
             HStack(spacing: 7) {
-                Image(systemName: "sparkles")
+                Image(systemName: appState.settings.operationMode.symbolName)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(appState.settings.operationMode == .guide ? SkyHogColors.accentEnd : SkyHogColors.accentStart)
 
-                TextField("Команда или зажмите \(appState.settings.triggerMode.shortBadge)…", text: $state.quickPromptText)
+                TextField("Команда (⌥Space)…", text: $state.quickPromptText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .onSubmit {
@@ -93,6 +115,102 @@ struct MenuBarView: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 7.5)
             .skyHogLiquidGlass(in: Capsule(style: .continuous), interactive: true, floatingShadow: false)
+
+            // Skydive Quick Mode & Speed Controls (Action/Guide + Fastest/Balanced/Thorough)
+            HStack(spacing: 6) {
+                Button {
+                    let next: AgentOperationMode = (appState.settings.operationMode == .action) ? .guide : .action
+                    appState.settings.operationMode = next
+                    appState.activeOperationMode = next
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: appState.settings.operationMode.symbolName)
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(appState.settings.operationMode.displayName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(appState.settings.operationMode == .guide ? SkyHogColors.accentEnd : .primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(appState.settings.operationMode == .guide ? SkyHogColors.accentEnd.opacity(0.14) : Color.primary.opacity(0.05))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Переключить режим: Действие или Гид (рисование подсказок на экране)")
+
+                Menu {
+                    ForEach(ExecutionSpeedMode.allCases) { speed in
+                        Button {
+                            appState.settings.speedMode = speed
+                        } label: {
+                            if appState.settings.speedMode == speed {
+                                Label(speed.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(speed.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: appState.settings.speedMode.symbolName)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(SkyHogColors.accentStart)
+                        Text(appState.settings.speedMode.shortLabel)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.05))
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .help(appState.settings.speedMode.description)
+
+                Button {
+                    appState.settings.toolPolicy = (appState.settings.toolPolicy == .skydiveVisual) ? .extendedWithShell : .skydiveVisual
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: appState.settings.toolPolicy == .skydiveVisual ? "macwindow" : "terminal")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(appState.settings.toolPolicy == .skydiveVisual ? "GUI" : "+Sh")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(appState.settings.toolPolicy == .skydiveVisual ? SkyHogColors.accentStart : SkyHogColors.warning)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill((appState.settings.toolPolicy == .skydiveVisual ? SkyHogColors.accentStart : SkyHogColors.warning).opacity(0.12))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(appState.settings.toolPolicy.description)
+
+                if appState.hasActiveAnnotations {
+                    Button {
+                        appState.clearScreenAnnotations()
+                    } label: {
+                        Image(systemName: "eraser.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(SkyHogColors.accentEnd)
+                            .frame(width: 26, height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(SkyHogColors.accentEnd.opacity(0.14))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Стереть рисунки с экрана")
+                }
+            }
 
             // Multi-Turn Conversation Context Pill
             if appState.settings.keepConversationContext {
@@ -134,22 +252,8 @@ struct MenuBarView: View {
 
             // Compact Readiness & Quick Model Switcher
             VStack(spacing: 4) {
-                // 1-Click Model Picker across ChatGPT Plus & OpenCode Go
+                // 1-Click Model Picker (OpenCode Go first!)
                 Menu {
-                    Section("ChatGPT Plus" + (appState.authSession == nil ? " (не подключён)" : "")) {
-                        ForEach(appState.chatGPTModels) { model in
-                            Button {
-                                appState.settings.primaryModel = model.slug
-                            } label: {
-                                if appState.settings.primaryModel == model.slug {
-                                    Label(model.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(model.displayName)
-                                }
-                            }
-                        }
-                    }
-
                     Section("OpenCode Go" + (appState.openCodeSession == nil ? " (не подключён)" : "")) {
                         ForEach(appState.openCodeModels) { model in
                             Button {
@@ -160,6 +264,20 @@ struct MenuBarView: View {
                                     Label(label, systemImage: "checkmark")
                                 } else {
                                     Text(label)
+                                }
+                            }
+                        }
+                    }
+
+                    Section("ChatGPT Plus" + (appState.authSession == nil ? " (не подключён)" : "")) {
+                        ForEach(appState.chatGPTModels) { model in
+                            Button {
+                                appState.settings.primaryModel = model.slug
+                            } label: {
+                                if appState.settings.primaryModel == model.slug {
+                                    Label(model.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(model.displayName)
                                 }
                             }
                         }
@@ -214,7 +332,7 @@ struct MenuBarView: View {
 
                 readinessRow(
                     icon: "waveform",
-                    title: "Голос (ANE)",
+                    title: "Голос",
                     value: appState.sttState.shortLabel,
                     ok: appState.sttState.isReadyForVoice
                 ) {
@@ -354,7 +472,13 @@ struct MenuBarView: View {
             return "Подключите \(appState.activePrimaryProvider.displayName)"
         }
         if !appState.permissions.status.allCoreGranted { return "Выдайте права macOS" }
-        return "Зажмите \(appState.settings.triggerMode.shortBadge) для команды"
+        if appState.isLiveSessionActive && appState.isLiveMicActive {
+            return "Слушаю постоянно (Skydive Live)"
+        }
+        if appState.isLiveSessionActive {
+            return "Live-сессия (микрофон выкл.)"
+        }
+        return "⌥Space — Live-сессия (удержать — голос)"
     }
 
     private func readinessRow(

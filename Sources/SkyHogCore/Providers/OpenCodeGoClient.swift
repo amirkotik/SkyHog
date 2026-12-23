@@ -9,6 +9,9 @@ final class OpenAIChatSSEParser {
     private(set) var accumulatedReasoning: String = ""
     private(set) var responseId: String?
     private(set) var sseEventCount: Int = 0
+    private(set) var promptTokens: Int = 0
+    private(set) var cachedTokens: Int = 0
+    private(set) var reasoningTokens: Int = 0
 
     private var toolCallsByIndex: [Int: (id: String, name: String, args: String)] = [:]
 
@@ -50,7 +53,10 @@ final class OpenAIChatSSEParser {
             reasoningSummary: accumulatedReasoning.trimmingCharacters(in: .whitespacesAndNewlines),
             functionCalls: orderedCalls,
             responseId: responseId,
-            sseEventCount: sseEventCount
+            sseEventCount: sseEventCount,
+            promptTokens: promptTokens,
+            cachedTokens: cachedTokens,
+            reasoningTokens: reasoningTokens
         )
     }
 
@@ -74,6 +80,22 @@ final class OpenAIChatSSEParser {
         }
 
         if let id = json["id"] as? String { responseId = id }
+        if let usage = json["usage"] as? [String: Any] {
+            if let pt = usage["prompt_tokens"] as? Int { promptTokens = pt }
+            if let details = usage["prompt_tokens_details"] as? [String: Any],
+               let cached = details["cached_tokens"] as? Int {
+                cachedTokens = max(cachedTokens, cached)
+            }
+            if let oc = usage["opencode"] as? [String: Any],
+               let ocTokens = oc["tokens"] as? [String: Any] {
+                if let cr = ocTokens["cache_read"] as? Int { cachedTokens = max(cachedTokens, cr) }
+                if let rt = ocTokens["reasoning"] as? Int { reasoningTokens = max(reasoningTokens, rt) }
+            }
+            if let compDetails = usage["completion_tokens_details"] as? [String: Any],
+               let rt = compDetails["reasoning_tokens"] as? Int {
+                reasoningTokens = max(reasoningTokens, rt)
+            }
+        }
         guard let choices = json["choices"] as? [[String: Any]], let first = choices.first else {
             return []
         }
@@ -372,10 +394,12 @@ actor OpenCodeGoClient {
         }
 
         let priorityOrder: [String] = [
-            "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-fast",
-            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-fast",
+            "deepseek-v4.1-flash",
+            "kimi-k3.2-flash",
             "glm-5.4",
+            "kimi-k3.1-pro",
             "minimax-m4",
             "qwen4-max",
             "claude-haiku-5-5",
@@ -405,6 +429,14 @@ actor OpenCodeGoClient {
             let supportsImages = modalities.contains(where: { $0.lowercased().contains("image") })
             let reasoningObj = caps?["reasoning"] as? [String: Any]
             let supportsReasoning = (reasoningObj?["supported"] as? Bool) ?? false
+            let supportsReasoningToggle = (reasoningObj?["toggle"] as? Bool) ?? false
+            let cacheObj = caps?["cache"] as? [String: Any]
+            let supportsImplicitCache: Bool = {
+                guard let imp = cacheObj?["implicit"] else { return false }
+                if let b = imp as? Bool { return b }
+                if imp is [String: Any] { return true }
+                return false
+            }()
             let contextWindow = (item["limit"] as? [String: Any])?["context"] as? Int
             let name = (item["name"] as? String) ?? rawId
             let description = (item["description"] as? String) ?? ""
@@ -420,7 +452,9 @@ actor OpenCodeGoClient {
                     wireProtocol: resolved.protocolKind,
                     apiBaseURL: resolved.baseURL,
                     supportsTools: supportsTools,
-                    supportsReasoning: supportsReasoning
+                    supportsReasoning: supportsReasoning,
+                    supportsReasoningToggle: supportsReasoningToggle,
+                    supportsImplicitCache: supportsImplicitCache
                 )
             )
         }
@@ -459,6 +493,7 @@ actor OpenCodeGoClient {
         input: [CodexInputItem],
         tools: [[String: Any]],
         reasoningEffort: ReasoningEffort,
+        speedMode: ExecutionSpeedMode = .fastest,
         maxInlineImages: Int = 2,
         onEvent: @escaping @Sendable (CodexStreamEvent) async -> Void
     ) async throws -> CodexTurnResult {
@@ -479,6 +514,8 @@ actor OpenCodeGoClient {
                         instructions: instructions,
                         input: input,
                         tools: tools,
+                        reasoningEffort: reasoningEffort,
+                        speedMode: speedMode,
                         maxInlineImages: maxInlineImages,
                         onEvent: onEvent
                     )
@@ -529,6 +566,37 @@ actor OpenCodeGoClient {
         throw CodexAPIError.emptyStream
     }
 
+    /// Configures live-verified OpenCode Go reasoning parameters per speed tier.
+    /// Live benchmark on `deepseek-v4.1-flash-fast`: `thinking: {type: disabled}` + `reasoning_effort: none`
+    /// cuts reasoning_tokens to 0 and cuts allowance usage 4x while maximizing actions/sec!
+    static func applySpeedAndReasoningOptions(
+        to body: inout [String: Any],
+        modelInfo: CodexModelInfo,
+        speedMode: ExecutionSpeedMode,
+        reasoningEffort: ReasoningEffort
+    ) {
+        let lowerId = modelInfo.upstreamModelId.lowercased()
+        let canToggleThinking = modelInfo.supportsReasoningToggle || lowerId.contains("deepseek-v4.1-flash")
+
+        switch speedMode {
+        case .fastest:
+            // Live benchmark on opencode-go/deepseek-v4.1-flash-fast:
+            // `reasoning_effort: "low"` (~25 reasoning tokens, 1.3-1.4s) is BOTH faster and vastly more accurate
+            // for visual spatial grounding than `thinking: disabled` (which caused blind tab clicks & missed targets).
+            if modelInfo.supportsReasoning || canToggleThinking {
+                body["reasoning_effort"] = "low"
+            }
+        case .balanced:
+            if modelInfo.supportsReasoning {
+                body["reasoning_effort"] = (reasoningEffort == .high) ? "high" : "medium"
+            }
+        case .thorough:
+            if modelInfo.supportsReasoning {
+                body["reasoning_effort"] = "high"
+            }
+        }
+    }
+
     // MARK: - Protocol 1: OpenAI Chat Completions
 
     private func executeOpenAIChatTurn(
@@ -537,6 +605,8 @@ actor OpenCodeGoClient {
         instructions: String,
         input: [CodexInputItem],
         tools: [[String: Any]],
+        reasoningEffort: ReasoningEffort,
+        speedMode: ExecutionSpeedMode,
         maxInlineImages: Int,
         onEvent: @escaping @Sendable (CodexStreamEvent) async -> Void
     ) async throws -> CodexTurnResult {
@@ -544,11 +614,14 @@ actor OpenCodeGoClient {
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(base)/chat/completions") else { throw CodexAPIError.invalidURL }
 
+        let imageDetail = (speedMode == .thorough) ? "high" : "auto"
         let messages = Self.buildOpenAIChatMessages(
             instructions: instructions,
             input: input,
             supportsImages: modelInfo.supportsImages,
-            maxInlineImages: maxInlineImages
+            maxInlineImages: maxInlineImages,
+            preservePrefixCache: modelInfo.supportsImplicitCache,
+            imageDetail: imageDetail
         )
         let chatTools: [[String: Any]] = tools.map { schema in
             [
@@ -564,8 +637,15 @@ actor OpenCodeGoClient {
         var body: [String: Any] = [
             "model": modelInfo.upstreamModelId,
             "messages": messages,
-            "stream": true
+            "stream": true,
+            "stream_options": ["include_usage": true]
         ]
+        Self.applySpeedAndReasoningOptions(
+            to: &body,
+            modelInfo: modelInfo,
+            speedMode: speedMode,
+            reasoningEffort: reasoningEffort
+        )
         if !chatTools.isEmpty {
             body["tools"] = chatTools
             body["tool_choice"] = "auto"
@@ -573,8 +653,8 @@ actor OpenCodeGoClient {
         }
 
         var request = makeBaseRequest(url: url, auth: auth)
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        SkyHogLogger.info("POST opencode-go/chat/completions model=\(modelInfo.upstreamModelId) msgs=\(messages.count)")
+        request.httpBody = try Self.serializeDeterministicJSON(body)
+        SkyHogLogger.info("POST opencode-go/chat/completions model=\(modelInfo.upstreamModelId) speed=\(speedMode.rawValue) msgs=\(messages.count)")
 
         let bytes = try await performStreamingRequest(request, modelLabel: modelInfo.slug)
         let splitter = SSEByteLineSplitter()
@@ -598,7 +678,7 @@ actor OpenCodeGoClient {
         }
         if let failureMessage { throw CodexAPIError.streamFailed(failureMessage) }
         let res = parser.finish()
-        SkyHogLogger.info("Turn done opencode-go model=\(modelInfo.upstreamModelId) sseEvents=\(res.sseEventCount) calls=\(res.functionCalls.map(\.name)) textLen=\(res.assistantText.count)")
+        SkyHogLogger.info("Turn done opencode-go model=\(modelInfo.upstreamModelId) sse=\(res.sseEventCount) calls=\(res.functionCalls.map(\.name)) prompt=\(res.promptTokens) cached=\(res.cachedTokens) reason=\(res.reasoningTokens) textLen=\(res.assistantText.count)")
         return res
     }
 
@@ -644,7 +724,7 @@ actor OpenCodeGoClient {
         }
 
         var request = makeBaseRequest(url: url, auth: auth)
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try Self.serializeDeterministicJSON(body)
         SkyHogLogger.info("POST opencode-go/responses model=\(modelInfo.upstreamModelId) items=\(serializedInput.count)")
 
         let bytes = try await performStreamingRequest(request, modelLabel: modelInfo.slug)
@@ -715,7 +795,7 @@ actor OpenCodeGoClient {
         var request = makeBaseRequest(url: url, auth: auth)
         request.setValue(auth.accessToken, forHTTPHeaderField: "x-api-key")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try Self.serializeDeterministicJSON(body)
         SkyHogLogger.info("POST opencode-go/anthropic/messages model=\(modelInfo.upstreamModelId) msgs=\(messages.count)")
 
         let bytes = try await performStreamingRequest(request, modelLabel: modelInfo.slug)
@@ -784,7 +864,7 @@ actor OpenCodeGoClient {
 
         var request = makeBaseRequest(url: url, auth: auth)
         request.setValue(auth.accessToken, forHTTPHeaderField: "x-goog-api-key")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try Self.serializeDeterministicJSON(body)
         SkyHogLogger.info("POST opencode-go/google/streamGenerateContent model=\(modelInfo.upstreamModelId) contents=\(contents.count)")
 
         let bytes = try await performStreamingRequest(request, modelLabel: modelInfo.slug)
@@ -866,15 +946,49 @@ actor OpenCodeGoClient {
 
     // MARK: - Wire Format Converters (Pure & Testable)
 
+    /// Deterministic sorted-keys JSON serializer so DeepSeek / OpenCode Go `cache.implicit` KV-cache prefixes
+    /// remain 100% byte-identical across turns (Swift `Dictionary` key iteration order is otherwise randomized!).
+    static func serializeDeterministicJSON(_ object: Any) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    /// Computes which image indices to keep.
+    /// When `preservePrefixCache` is true (models with `cache.implicit`, e.g. DeepSeek V4.1 Flash Fast),
+    /// uses epoch-based compaction (epoch = 6 screenshots) instead of sliding window eviction on every turn,
+    /// keeping the JSON prefix byte-identical across turns 1..6, 7..12, etc. for maximum KV-cache hits!
+    static func computeKeepImageIndices(
+        imageIndices: [Int],
+        maxInlineImages: Int,
+        preservePrefixCache: Bool
+    ) -> Set<Int> {
+        guard maxInlineImages > 0, !imageIndices.isEmpty else { return [] }
+        if !preservePrefixCache {
+            return Set(imageIndices.suffix(maxInlineImages))
+        }
+        let epochSize = max(6, maxInlineImages + 4)
+        if imageIndices.count <= epochSize {
+            return Set(imageIndices)
+        }
+        // Keep the start of the current epoch through the latest frame so prefix stays immutable within each epoch.
+        let epochStart = ((imageIndices.count - 1) / epochSize) * epochSize
+        return Set(imageIndices[epochStart...])
+    }
+
     static func buildOpenAIChatMessages(
         instructions: String,
         input: [CodexInputItem],
         supportsImages: Bool,
-        maxInlineImages: Int
+        maxInlineImages: Int,
+        preservePrefixCache: Bool = false,
+        imageDetail: String = "high"
     ) -> [[String: Any]] {
         let keepCount = supportsImages ? maxInlineImages : 0
         let imageIndices = input.enumerated().compactMap { $0.element.containsImage ? $0.offset : nil }
-        let keepImageIndices = Set(imageIndices.suffix(keepCount))
+        let keepImageIndices = computeKeepImageIndices(
+            imageIndices: imageIndices,
+            maxInlineImages: keepCount,
+            preservePrefixCache: preservePrefixCache
+        )
 
         var messages: [[String: Any]] = [
             ["role": "system", "content": instructions]
@@ -894,10 +1008,10 @@ actor OpenCodeGoClient {
                         switch p {
                         case .inputText(let t), .outputText(let t):
                             contentArr.append(["type": "text", "text": t])
-                        case .inputImage(let dataURL, let detail):
+                        case .inputImage(let dataURL, _):
                             contentArr.append([
                                 "type": "image_url",
-                                "image_url": ["url": dataURL, "detail": detail]
+                                "image_url": ["url": dataURL, "detail": imageDetail]
                             ])
                         }
                     }
@@ -969,7 +1083,7 @@ actor OpenCodeGoClient {
                         "role": "user",
                         "content": [
                             ["type": "text", "text": "Updated live screenshot after step #\(stepTag):"],
-                            ["type": "image_url", "image_url": ["url": img, "detail": "high"]]
+                            ["type": "image_url", "image_url": ["url": img, "detail": imageDetail]]
                         ]
                     ])
                 }

@@ -127,6 +127,138 @@ enum AudioNormalizer {
     }
 }
 
+/// Pure, testable continuous Voice Activity & Utterance Segmenter for Skydive-style always-listening mode.
+/// Keeps a lightweight 0.45s pre-speech ring buffer so first syllables are never clipped, rejects short clicks/keystrokes,
+/// and emits complete utterances cleanly after a natural 0.85s pause without ever restarting `AVAudioEngine`.
+struct ContinuousSpeechSegmenter: Sendable {
+    private(set) var isSpeaking: Bool = false
+    private(set) var noiseFloorRMS: Float = 0.0025
+
+    private let sampleRate: Double
+    private let preRollMaxSamples: Int
+    private let minSpeechTriggerRMS: Float
+    private let silenceTailSeconds: Double
+    private let minUtteranceSeconds: Double
+    private let maxUtteranceSamples: Int
+
+    private var preRollBuffer: [Float] = []
+    private var utteranceBuffer: [Float] = []
+    private var consecutiveSpeechChunks: Int = 0
+    private var speechSamplesCount: Int = 0
+    private var silenceDurationSeconds: Double = 0
+
+    init(
+        sampleRate: Double = 16_000,
+        preRollSeconds: Double = 0.45,
+        minSpeechTriggerRMS: Float = 0.0085,
+        silenceTailSeconds: Double = 0.85,
+        minUtteranceSeconds: Double = 0.24,
+        maxUtteranceSeconds: Double = 30.0
+    ) {
+        self.sampleRate = sampleRate
+        self.preRollMaxSamples = Int(sampleRate * preRollSeconds)
+        self.minSpeechTriggerRMS = minSpeechTriggerRMS
+        self.silenceTailSeconds = silenceTailSeconds
+        self.minUtteranceSeconds = minUtteranceSeconds
+        self.maxUtteranceSamples = Int(sampleRate * maxUtteranceSeconds)
+        self.preRollBuffer.reserveCapacity(self.preRollMaxSamples + 1024)
+    }
+
+    mutating func reset() {
+        isSpeaking = false
+        preRollBuffer.removeAll(keepingCapacity: true)
+        utteranceBuffer.removeAll(keepingCapacity: true)
+        consecutiveSpeechChunks = 0
+        speechSamplesCount = 0
+        silenceDurationSeconds = 0
+    }
+
+    /// Feeds a 16 kHz mono audio chunk and returns a finished utterance if the speaker just paused (or hit max length).
+    mutating func processChunk(_ chunk: [Float], chunkRMS: Float) -> (utterance: [Float]?, speakingChanged: Bool) {
+        guard !chunk.isEmpty else { return (nil, false) }
+        let chunkDuration = Double(chunk.count) / sampleRate
+        let wasSpeaking = isSpeaking
+
+        // Track ambient noise floor smoothly when idle
+        if !isSpeaking {
+            if chunkRMS < noiseFloorRMS * 2.0 {
+                noiseFloorRMS = noiseFloorRMS * 0.92 + chunkRMS * 0.08
+            } else {
+                noiseFloorRMS = noiseFloorRMS * 0.995 + chunkRMS * 0.005
+            }
+            noiseFloorRMS = min(0.025, max(0.0012, noiseFloorRMS))
+        }
+
+        let startThreshold = max(minSpeechTriggerRMS, noiseFloorRMS * 2.6)
+        let continueThreshold = max(minSpeechTriggerRMS * 0.65, noiseFloorRMS * 1.9)
+
+        if !isSpeaking {
+            appendPreRoll(chunk)
+            if chunkRMS >= startThreshold {
+                consecutiveSpeechChunks += 1
+                // Require ~2 chunks or >=45ms of voice energy so brief mouse clicks / single keystrokes are ignored
+                if consecutiveSpeechChunks >= 2 || chunkDuration >= 0.06 {
+                    isSpeaking = true
+                    utteranceBuffer = preRollBuffer
+                    speechSamplesCount = chunk.count
+                    silenceDurationSeconds = 0
+                    preRollBuffer.removeAll(keepingCapacity: true)
+                }
+            } else {
+                consecutiveSpeechChunks = 0
+            }
+            return (nil, isSpeaking != wasSpeaking)
+        }
+
+        // Currently capturing an utterance
+        utteranceBuffer.append(contentsOf: chunk)
+        if chunkRMS >= continueThreshold {
+            speechSamplesCount += chunk.count
+            silenceDurationSeconds = 0
+        } else {
+            silenceDurationSeconds += chunkDuration
+        }
+
+        let hitSilenceTail = silenceDurationSeconds >= silenceTailSeconds
+        let hitMaxLength = utteranceBuffer.count >= maxUtteranceSamples
+
+        if hitSilenceTail || hitMaxLength {
+            let emitted = finalizeUtterance()
+            return (emitted, isSpeaking != wasSpeaking)
+        }
+
+        return (nil, isSpeaking != wasSpeaking)
+    }
+
+    /// Manually flushes the current in-progress utterance (e.g., when user clicks the waveform pill to send immediately).
+    mutating func flushIfSpeaking() -> [Float]? {
+        guard isSpeaking else { return nil }
+        return finalizeUtterance()
+    }
+
+    private mutating func finalizeUtterance() -> [Float]? {
+        let speechSec = Double(speechSamplesCount) / sampleRate
+        let captured = utteranceBuffer
+        utteranceBuffer.removeAll(keepingCapacity: true)
+        preRollBuffer.removeAll(keepingCapacity: true)
+        isSpeaking = false
+        consecutiveSpeechChunks = 0
+        speechSamplesCount = 0
+        silenceDurationSeconds = 0
+        guard speechSec >= minUtteranceSeconds else {
+            return nil
+        }
+        return captured
+    }
+
+    private mutating func appendPreRoll(_ chunk: [Float]) {
+        preRollBuffer.append(contentsOf: chunk)
+        if preRollBuffer.count > preRollMaxSamples {
+            preRollBuffer.removeFirst(preRollBuffer.count - preRollMaxSamples)
+        }
+    }
+}
+
 /// CoreAudio helper that prevents macOS from dropping Bluetooth headphones (AirPods, Nothing Headphones, etc.)
 /// from Hi-Fi A2DP stereo into low-quality 8/16 kHz HFP/SCO headset mode by routing capture to the Built-in Mac mic.
 enum CoreAudioInputRouter {
@@ -231,11 +363,16 @@ final class AudioCaptureEngine: @unchecked Sendable {
 
     var onWaveformLevels: (@Sendable ([Float]) -> Void)?
     var onAutoSilenceStop: (@Sendable () -> Void)?
+    var onUtteranceCaptured: (@Sendable ([Float]) -> Void)?
+    var onSpeechActivityChanged: (@Sendable (Bool) -> Void)?
 
     private var engine: AVAudioEngine?
     private let bufferLock = NSLock()
     private var samples: [Float] = []
     private var isCapturing: Bool = false
+    private var continuousMode: Bool = false
+    private var segmenter = ContinuousSpeechSegmenter()
+    private var vadMutedUntil: CFAbsoluteTime = 0
     private var autoStopEnabled: Bool = false
     private var captureStartedAt: CFAbsoluteTime = 0
     private var sawSpeechInSession: Bool = false
@@ -244,18 +381,84 @@ final class AudioCaptureEngine: @unchecked Sendable {
     private var smoothedBars = [Float](repeating: 0.08, count: waveformBarCount)
     private var lastUIEmit: CFAbsoluteTime = 0
 
+    var isRunningContinuous: Bool {
+        bufferLock.withLock { isCapturing && continuousMode }
+    }
+
+    /// Briefly gates continuous VAD (e.g. for 280ms when SkyHog plays a subtle chime) so it never hears itself.
+    func muteVADBriefly(seconds: Double = 0.28) {
+        bufferLock.lock()
+        vadMutedUntil = max(vadMutedUntil, CFAbsoluteTimeGetCurrent() + seconds)
+        bufferLock.unlock()
+    }
+
+    /// Starts Skydive-style always-listening capture: keeps one lightweight 16 kHz audio stream open,
+    /// emitting finished utterances via `onUtteranceCaptured` after natural pauses until stopped/muted.
+    func startContinuousCapture(avoidBluetoothMicSwitch: Bool = false) throws {
+        bufferLock.lock()
+        if isCapturing && continuousMode {
+            bufferLock.unlock()
+            return
+        }
+        let existingEngine = engine
+        engine = nil
+        isCapturing = false
+        bufferLock.unlock()
+        if let existingEngine {
+            tearDownEngine(existingEngine)
+        }
+
+        try startEngineInternal(
+            avoidBluetoothMicSwitch: avoidBluetoothMicSwitch,
+            autoStopOnSilence: false,
+            continuous: true
+        )
+    }
+
+    /// Immediately flushes any currently spoken utterance in continuous mode without stopping the mic.
+    func flushContinuousUtterance() -> [Float]? {
+        bufferLock.lock()
+        guard isCapturing, continuousMode else {
+            bufferLock.unlock()
+            return nil
+        }
+        let flushed = segmenter.flushIfSpeaking()
+        bufferLock.unlock()
+        if flushed != nil {
+            onSpeechActivityChanged?(false)
+        }
+        return flushed
+    }
+
     func startCapture(avoidBluetoothMicSwitch: Bool = false, autoStopOnSilence: Bool = false) throws {
+        try startEngineInternal(
+            avoidBluetoothMicSwitch: avoidBluetoothMicSwitch,
+            autoStopOnSilence: autoStopOnSilence,
+            continuous: false
+        )
+    }
+
+    private func startEngineInternal(
+        avoidBluetoothMicSwitch: Bool,
+        autoStopOnSilence: Bool,
+        continuous: Bool
+    ) throws {
         bufferLock.lock()
         if isCapturing {
             bufferLock.unlock()
             return
         }
         samples.removeAll(keepingCapacity: true)
-        samples.reserveCapacity(Int(Self.targetSampleRate * 12))
+        if !continuous {
+            samples.reserveCapacity(Int(Self.targetSampleRate * 12))
+        }
+        segmenter.reset()
         smoothedBars = [Float](repeating: 0.08, count: Self.waveformBarCount)
         isCapturing = true
+        continuousMode = continuous
         autoStopEnabled = autoStopOnSilence
         captureStartedAt = CFAbsoluteTimeGetCurrent()
+        vadMutedUntil = captureStartedAt + 0.16
         sawSpeechInSession = false
         lastSpeechDetectedAt = captureStartedAt
         didFireAutoStop = false
@@ -335,6 +538,8 @@ final class AudioCaptureEngine: @unchecked Sendable {
         let activeEngine = engine
         engine = nil
         isCapturing = false
+        continuousMode = false
+        segmenter.reset()
         let captured = samples
         samples.removeAll(keepingCapacity: false)
         bufferLock.unlock()
@@ -363,70 +568,96 @@ final class AudioCaptureEngine: @unchecked Sendable {
         converter: AVAudioConverter,
         targetFormat: AVAudioFormat
     ) {
-        let ratio = Self.targetSampleRate / buffer.format.sampleRate
-        let outputFrameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-        guard let convertedBuffer = AVAudioPCMBuffer(
-            pcmFormat: targetFormat,
-            frameCapacity: outputFrameCapacity
-        ) else { return }
+        let chunk: UnsafeBufferPointer<Float>
+        var convertedHolder: AVAudioPCMBuffer?
 
-        var error: NSError?
-        var inputConsumed = false
-        let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
-            if inputConsumed {
-                outStatus.pointee = .noDataNow
-                return nil
+        // Direct zero-conversion fast-path when input is already 16 kHz mono Float32 (e.g. Bluetooth HFP headphones).
+        if buffer.format.sampleRate == Self.targetSampleRate,
+           buffer.format.channelCount == 1,
+           buffer.format.commonFormat == .pcmFormatFloat32,
+           !buffer.format.isInterleaved,
+           let directData = buffer.floatChannelData?[0],
+           buffer.frameLength > 0 {
+            chunk = UnsafeBufferPointer(start: directData, count: Int(buffer.frameLength))
+        } else {
+            let ratio = Self.targetSampleRate / buffer.format.sampleRate
+            let outputFrameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+            guard let convertedBuffer = AVAudioPCMBuffer(
+                pcmFormat: targetFormat,
+                frameCapacity: outputFrameCapacity
+            ) else { return }
+
+            var error: NSError?
+            var inputConsumed = false
+            let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
+                if inputConsumed {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                inputConsumed = true
+                outStatus.pointee = .haveData
+                return buffer
             }
-            inputConsumed = true
-            outStatus.pointee = .haveData
-            return buffer
+
+            let status = converter.convert(to: convertedBuffer, error: &error, withInputFrom: inputBlock)
+            guard status != .error, error == nil,
+                  let channelData = convertedBuffer.floatChannelData?[0],
+                  convertedBuffer.frameLength > 0 else {
+                return
+            }
+            convertedHolder = convertedBuffer
+            chunk = UnsafeBufferPointer(start: channelData, count: Int(convertedBuffer.frameLength))
         }
+        let count = chunk.count
+        _ = convertedHolder
 
-        let status = converter.convert(to: convertedBuffer, error: &error, withInputFrom: inputBlock)
-        guard status != .error, error == nil,
-              let channelData = convertedBuffer.floatChannelData?[0] else {
-            return
-        }
+        var chunkMS: Float = 0
+        vDSP_measqv(chunk.baseAddress!, 1, &chunkMS, vDSP_Length(count))
+        let chunkRMS = sqrt(chunkMS)
+        let nowTS = CFAbsoluteTimeGetCurrent()
 
-        let count = Int(convertedBuffer.frameLength)
-        guard count > 0 else { return }
+        // Append samples safely OR run continuous Skydive utterance segmenter
+        var emittedUtterance: [Float]? = nil
+        var speechStateUpdate: Bool? = nil
+        var shouldAutoStopNow = false
 
-        let chunk = UnsafeBufferPointer(start: channelData, count: count)
-
-        // Append samples safely (cap at 90s to bound memory on 16 GB Mac)
         bufferLock.lock()
         guard isCapturing else {
             bufferLock.unlock()
             return
         }
-        if samples.count < Int(Self.targetSampleRate * 90) {
-            samples.append(contentsOf: chunk)
-        }
 
-        // Real-time hands-free VAD auto-stop (used when triggered by headphone AI button tap).
-        var shouldAutoStopNow = false
-        if autoStopEnabled && !didFireAutoStop {
-            var chunkMS: Float = 0
-            vDSP_measqv(chunk.baseAddress!, 1, &chunkMS, vDSP_Length(count))
-            let chunkRMS = sqrt(chunkMS)
-            let nowTS = CFAbsoluteTimeGetCurrent()
+        if continuousMode {
+            if nowTS >= vadMutedUntil {
+                let res = segmenter.processChunk(Array(chunk), chunkRMS: chunkRMS)
+                emittedUtterance = res.utterance
+                if res.speakingChanged {
+                    speechStateUpdate = segmenter.isSpeaking
+                }
+            }
+        } else {
+            if samples.count < Int(Self.targetSampleRate * 90) {
+                samples.append(contentsOf: chunk)
+            }
 
-            if chunkRMS >= 0.0055 {
-                sawSpeechInSession = true
-                lastSpeechDetectedAt = nowTS
-            } else if sawSpeechInSession && (nowTS - lastSpeechDetectedAt) >= 1.35 {
-                didFireAutoStop = true
-                shouldAutoStopNow = true
-            } else if !sawSpeechInSession && (nowTS - captureStartedAt) >= 7.0 {
-                didFireAutoStop = true
-                shouldAutoStopNow = true
+            // Real-time hands-free VAD auto-stop (used for one-shot hands-free mode).
+            if autoStopEnabled && !didFireAutoStop {
+                if chunkRMS >= 0.0055 {
+                    sawSpeechInSession = true
+                    lastSpeechDetectedAt = nowTS
+                } else if sawSpeechInSession && (nowTS - lastSpeechDetectedAt) >= 0.95 {
+                    didFireAutoStop = true
+                    shouldAutoStopNow = true
+                } else if !sawSpeechInSession && (nowTS - captureStartedAt) >= 6.5 {
+                    didFireAutoStop = true
+                    shouldAutoStopNow = true
+                }
             }
         }
 
-        let now = CFAbsoluteTimeGetCurrent()
-        let shouldEmitUI = (now - lastUIEmit) >= (1.0 / 35.0)
+        let shouldEmitUI = (nowTS - lastUIEmit) >= (1.0 / 35.0)
         if shouldEmitUI {
-            lastUIEmit = now
+            lastUIEmit = nowTS
             let newBars = computeReactiveBars(from: chunk, count: count)
             for i in 0..<Self.waveformBarCount {
                 let target = newBars[i]
@@ -441,6 +672,12 @@ final class AudioCaptureEngine: @unchecked Sendable {
             bufferLock.unlock()
         }
 
+        if let speaking = speechStateUpdate {
+            onSpeechActivityChanged?(speaking)
+        }
+        if let utterance = emittedUtterance {
+            onUtteranceCaptured?(utterance)
+        }
         if shouldAutoStopNow {
             onAutoSilenceStop?()
         }

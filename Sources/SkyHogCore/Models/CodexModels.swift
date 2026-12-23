@@ -137,6 +137,8 @@ struct CodexModelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
     let apiBaseURL: String?
     let supportsTools: Bool
     let supportsReasoning: Bool
+    let supportsReasoningToggle: Bool
+    let supportsImplicitCache: Bool
 
     init(
         slug: String,
@@ -148,7 +150,9 @@ struct CodexModelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
         wireProtocol: OpenCodeWireProtocol = .openAIResponses,
         apiBaseURL: String? = nil,
         supportsTools: Bool = true,
-        supportsReasoning: Bool = true
+        supportsReasoning: Bool = true,
+        supportsReasoningToggle: Bool = false,
+        supportsImplicitCache: Bool = false
     ) {
         self.slug = slug
         self.displayName = displayName
@@ -160,6 +164,8 @@ struct CodexModelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.apiBaseURL = apiBaseURL
         self.supportsTools = supportsTools
         self.supportsReasoning = supportsReasoning
+        self.supportsReasoningToggle = supportsReasoningToggle
+        self.supportsImplicitCache = supportsImplicitCache
     }
 
     /// Raw model ID expected by the upstream provider API (strips `"opencode-go/"` prefix).
@@ -208,19 +214,41 @@ struct CodexModelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
     /// Curated live-verified OpenCode Go fallback catalog (refreshed live from `https://opencode.ai/inference/go/v1/models`).
     static let openCodeGoDefaultCatalog: [CodexModelInfo] = [
         CodexModelInfo(
-            slug: "opencode-go/deepseek-v4.1-flash",
-            displayName: "DeepSeek V4.1 Flash",
-            description: "Быстрая мультимодальная модель для Computer Use и агентских задач",
+            slug: "opencode-go/deepseek-v4.1-flash-fast",
+            displayName: "DeepSeek V4.1 Flash Fast",
+            description: "Основная турбо-модель (~330–490 tok/s, 1M контекст, KV-кэш, reasoning toggle)",
             contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIChatCompletions,
+            supportsReasoningToggle: true,
+            supportsImplicitCache: true
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/kimi-k3.1-pro-fast",
+            displayName: "Kimi K3.1 Pro Fast",
+            description: "Быстрая флагманская визуальная модель для авто-эскалации (1M контекст)",
+            contextWindow: 1_048_576,
             supportsImages: true,
             provider: .openCodeGo,
             wireProtocol: .openAIChatCompletions
         ),
         CodexModelInfo(
-            slug: "opencode-go/deepseek-v4.1-flash-fast",
-            displayName: "DeepSeek V4.1 Flash Fast",
-            description: "Ускоренная версия DeepSeek V4.1 Flash для мгновенного отклика",
+            slug: "opencode-go/deepseek-v4.1-flash",
+            displayName: "DeepSeek V4.1 Flash",
+            description: "Сбалансированная мультимодальная модель DeepSeek (1M контекст)",
             contextWindow: 1_000_000,
+            supportsImages: true,
+            provider: .openCodeGo,
+            wireProtocol: .openAIChatCompletions,
+            supportsReasoningToggle: true,
+            supportsImplicitCache: true
+        ),
+        CodexModelInfo(
+            slug: "opencode-go/kimi-k3.2-flash",
+            displayName: "Kimi K3.2 Flash",
+            description: "Сверхбыстрая визуальная модель Moonshot AI (1M контекст)",
+            contextWindow: 1_048_576,
             supportsImages: true,
             provider: .openCodeGo,
             wireProtocol: .openAIChatCompletions
@@ -237,11 +265,12 @@ struct CodexModelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
         CodexModelInfo(
             slug: "opencode-go/glm-5.4",
             displayName: "GLM-5.4",
-            description: "Флагманская визуальная модель Zhipu AI для агентских сценариев",
+            description: "Флагманская визуальная модель Zhipu AI с KV-кэшем для агентских сценариев",
             contextWindow: 1_000_000,
             supportsImages: true,
             provider: .openCodeGo,
-            wireProtocol: .openAIChatCompletions
+            wireProtocol: .openAIChatCompletions,
+            supportsImplicitCache: true
         ),
         CodexModelInfo(
             slug: "opencode-go/minimax-m4",
@@ -438,6 +467,29 @@ struct CodexTurnResult: Sendable {
     let functionCalls: [CodexFunctionCall]
     let responseId: String?
     let sseEventCount: Int
+    let promptTokens: Int
+    let cachedTokens: Int
+    let reasoningTokens: Int
+
+    init(
+        assistantText: String,
+        reasoningSummary: String,
+        functionCalls: [CodexFunctionCall],
+        responseId: String?,
+        sseEventCount: Int,
+        promptTokens: Int = 0,
+        cachedTokens: Int = 0,
+        reasoningTokens: Int = 0
+    ) {
+        self.assistantText = assistantText
+        self.reasoningSummary = reasoningSummary
+        self.functionCalls = functionCalls
+        self.responseId = responseId
+        self.sseEventCount = sseEventCount
+        self.promptTokens = promptTokens
+        self.cachedTokens = cachedTokens
+        self.reasoningTokens = reasoningTokens
+    }
 }
 
 enum CodexStreamEvent: Sendable {

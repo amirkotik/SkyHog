@@ -21,7 +21,7 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text("Настройка SkyHog")
                         .font(.system(size: 19, weight: .bold, design: .rounded))
-                    Text("Зажмите Fn или кнопку наушников — GPT-6.2 Sol выполнит задачу на вашем Mac.")
+                    Text("Нажмите или удерживайте ⌥Space (или кнопку наушников) — SkyHog выполнит задачу на вашем Mac.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -46,11 +46,7 @@ struct OnboardingView: View {
 
             // Bottom Action Bar
             HStack {
-                Button("Клавиатура (Fn)…") {
-                    appState.permissions.openKeyboardSettings()
-                }
-                .skyHogGlassButton(prominent: false)
-                .controlSize(.regular)
+                AppleBadgePill(text: "⌥ Space — активация", tint: SkyHogColors.accentStart)
 
                 Spacer()
 
@@ -220,7 +216,7 @@ struct OnboardingView: View {
                 statusIcon(ok: appState.sttState.isReadyForVoice, symbol: "waveform")
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Локальное распознавание речи (ANE)")
+                    Text("Распознавание речи (Apple Speech)")
                         .font(.system(size: 13, weight: .semibold))
                     Text(voiceSubtitle)
                         .font(.caption)
@@ -251,11 +247,11 @@ struct OnboardingView: View {
     private var voiceSubtitle: String {
         switch appState.sttState {
         case .ready:
-            return "Whisper Large v3 Turbo Compact прогрет на Apple Neural Engine."
+            return "Встроенный Apple Speech готов: мгновенный отклик (~100 мс), без скачивания и нагрева."
         case .downloading(_, let status), .loading(let status):
             return status
         default:
-            return "Whisper Large v3 Turbo Compact (~632 МБ) — скачивается один раз."
+            return "Встроенное распознавание macOS Apple Speech — работает мгновенно и без загрузки моделей."
         }
     }
 

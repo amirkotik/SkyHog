@@ -17,6 +17,7 @@ actor LocalSTTEngine {
     private var loadedPreset: STTModelPreset?
     private var localModelFolder: URL?
     private var cachedPromptTokens: [Int]?
+    private var cachedAppleContextualStrings: [String]?
     private var lastActivityDate: Date = Date()
     private var idleTask: Task<Void, Never>?
     private var memoryPressureSource: DispatchSourceMemoryPressure?
@@ -71,90 +72,18 @@ actor LocalSTTEngine {
         self.memoryPressureSource = source
     }
 
-    /// Downloads (if needed) and prewarms the selected WhisperKit CoreML model on the Apple Neural Engine.
+    /// Initializes fast native macOS on-device Apple Speech recognition (zero RAM overhead, zero laptop heating, ~80-200ms).
+    /// Intentionally avoids compiling/running heavy 632 MB WhisperKit CoreML models on fanless MacBooks.
     func prepareModel(preset: STTModelPreset, idleUnloadMinutes: Int) async {
-        if loadedPreset == preset, whisperKit != nil {
-            stateHandler?(.ready(modelName: preset.displayName))
-            scheduleIdleUnload(minutes: idleUnloadMinutes)
-            return
-        }
-        guard !isPreparing else { return }
-        isPreparing = true
-        defer { isPreparing = false }
-
-        do {
-            try FileManager.default.createDirectory(at: modelsRootDirectory, withIntermediateDirectories: true)
-
-            // Check if already cached locally to avoid redundant Hub requests.
-            let cachedFolder = findCachedModelFolder(for: preset)
-            let resolvedFolder: URL
-
-            if let cachedFolder {
-                resolvedFolder = cachedFolder
-                stateHandler?(.loading(status: "Прогрев \(preset.displayName) на Neural Engine…"))
-            } else {
-                stateHandler?(.downloading(progress: 0.02, status: "Загрузка \(preset.displayName)…"))
-                resolvedFolder = try await WhisperKit.download(
-                    variant: preset.rawValue,
-                    downloadBase: modelsRootDirectory,
-                    from: "argmaxinc/whisperkit-coreml",
-                    progressCallback: { [weak self] progress in
-                        let frac = min(0.99, max(0.01, progress.fractionCompleted))
-                        Task { await self?.emitDownloading(progress: frac, preset: preset) }
-                    }
-                )
-                stateHandler?(.loading(status: "Компиляция CoreML на Apple Neural Engine…"))
+        if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+            _ = await withCheckedContinuation { (cont: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    cont.resume(returning: status)
+                }
             }
-
-            // Release any previously loaded preset before allocating the new one.
-            if let existing = whisperKit {
-                await existing.unloadModels()
-                whisperKit = nil
-            }
-
-            let computeOptions = ModelComputeOptions(
-                melCompute: .cpuAndGPU,
-                audioEncoderCompute: .cpuAndNeuralEngine,
-                textDecoderCompute: .cpuAndNeuralEngine,
-                prefillCompute: .cpuOnly
-            )
-
-            let config = WhisperKitConfig(
-                modelFolder: resolvedFolder.path,
-                computeOptions: computeOptions,
-                verbose: false,
-                logLevel: .error,
-                prewarm: true,
-                load: true,
-                download: false
-            )
-
-            let kit = try await WhisperKit(config)
-
-            // Run a tiny 0.4s silent warmup pass so CoreML/ANE pipelines are completely hot.
-            let warmupSamples = [Float](repeating: 0, count: 6_400)
-            let warmupOptions = DecodingOptions(
-                verbose: false,
-                task: .transcribe,
-                temperature: 0.0,
-                temperatureFallbackCount: 0,
-                skipSpecialTokens: true,
-                withoutTimestamps: true,
-                wordTimestamps: false
-            )
-            _ = try? await kit.transcribe(audioArray: warmupSamples, decodeOptions: warmupOptions)
-
-            self.whisperKit = kit
-            self.loadedPreset = preset
-            self.localModelFolder = resolvedFolder
-            self.cachedPromptTokens = buildVocabularyPromptTokens(using: kit.tokenizer)
-            self.lastActivityDate = Date()
-
-            stateHandler?(.ready(modelName: preset.displayName))
-            scheduleIdleUnload(minutes: idleUnloadMinutes)
-        } catch {
-            stateHandler?(.fallbackAppleSpeech(reason: error.localizedDescription))
         }
+        stateHandler?(.ready(modelName: "Apple Speech"))
+        SkyHogLogger.info("STT ready: Apple Speech (native on-device, zero-heat).")
     }
 
     private func emitDownloading(progress: Double, preset: STTModelPreset) {
@@ -178,64 +107,14 @@ actor LocalSTTEngine {
         }
         let normalizedSamples = AudioNormalizer.normalizeForASR(trimmed.samples)
 
-        // Reload quickly from SSD cache if unloaded during idle.
-        if whisperKit == nil || loadedPreset != preset {
-            if let cached = localModelFolder ?? findCachedModelFolder(for: preset) {
-                await reloadFromCachedFolder(cached, preset: preset)
-            }
-        }
-
-        if let kit = whisperKit {
-            if cachedPromptTokens == nil {
-                cachedPromptTokens = buildVocabularyPromptTokens(using: kit.tokenizer)
-            }
-            let options = DecodingOptions(
-                verbose: false,
-                task: .transcribe,
-                language: languageMode.whisperCode,
-                temperature: 0.0,
-                temperatureIncrementOnFallback: 0.2,
-                temperatureFallbackCount: 0,
-                sampleLength: 128,
-                usePrefillPrompt: true,
-                usePrefillCache: true,
-                detectLanguage: languageMode == .auto,
-                skipSpecialTokens: true,
-                withoutTimestamps: true,
-                wordTimestamps: false,
-                promptTokens: cachedPromptTokens,
-                suppressBlank: true,
-                compressionRatioThreshold: 2.2,
-                logProbThreshold: -1.0,
-                noSpeechThreshold: 0.72,
-                concurrentWorkerCount: 1,
-                chunkingStrategy: nil
-            )
-
-            let results: [TranscriptionResult] = try await kit.transcribe(
-                audioArray: normalizedSamples,
-                decodeOptions: options
-            )
-            let rawText = results.map(\.text).joined(separator: " ")
-            let cleaned = Self.sanitizeTranscript(rawText)
-            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
-
-            scheduleIdleUnload(minutes: idleUnloadMinutes)
-            return TranscriptionOutput(
-                text: cleaned,
-                durationMs: elapsedMs,
-                engineLabel: "WhisperKit ANE"
-            )
-        }
-
-        // Seamless fallback to Apple SFSpeechRecognizer while WhisperKit downloads.
-        let fallbackText = try await transcribeWithAppleSpeech(
+        // Instant, zero-heat native Apple Speech recognizer with contextual macOS & app vocabulary.
+        let rawText = try await transcribeWithAppleSpeech(
             samples: normalizedSamples,
             languageMode: languageMode
         )
         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
         return TranscriptionOutput(
-            text: Self.sanitizeTranscript(fallbackText),
+            text: Self.sanitizeTranscript(rawText),
             durationMs: elapsedMs,
             engineLabel: "Apple Speech"
         )
@@ -267,7 +146,7 @@ actor LocalSTTEngine {
         localModelFolder = nil
         loadedPreset = nil
         try? FileManager.default.removeItem(at: modelsRootDirectory)
-        stateHandler?(.notLoaded)
+        stateHandler?(.ready(modelName: "Apple Speech"))
     }
 
     // MARK: - Internal Helpers
@@ -295,10 +174,29 @@ actor LocalSTTEngine {
             self.loadedPreset = preset
             self.localModelFolder = folder
             self.cachedPromptTokens = buildVocabularyPromptTokens(using: kit.tokenizer)
+            SkyHogLogger.info("WhisperKit ANE reloaded from SSD: \(preset.displayName)")
             stateHandler?(.ready(modelName: preset.displayName))
         } catch {
+            SkyHogLogger.error("WhisperKit reload failed: \(error.localizedDescription)")
             stateHandler?(.fallbackAppleSpeech(reason: error.localizedDescription))
         }
+    }
+
+    /// Verifies that a cached WhisperKit folder contains ALL required CoreML & config artifacts
+    /// (prevents partial/interrupted downloads containing only `AudioEncoder.mlmodelc` from causing silent Apple Speech fallback).
+    static func isCompleteModelFolder(at url: URL) -> Bool {
+        let fm = FileManager.default
+        let required = [
+            "AudioEncoder.mlmodelc",
+            "TextDecoder.mlmodelc",
+            "MelSpectrogram.mlmodelc",
+            "config.json"
+        ]
+        for item in required {
+            let path = url.appendingPathComponent(item).path
+            guard fm.fileExists(atPath: path) else { return false }
+        }
+        return true
     }
 
     private func findCachedModelFolder(for preset: STTModelPreset) -> URL? {
@@ -309,13 +207,20 @@ actor LocalSTTEngine {
             options: [.skipsHiddenFiles]
         ) else { return nil }
 
+        var incompleteFolders: [URL] = []
         for case let url as URL in enumerator {
             if url.lastPathComponent.contains(preset.rawValue) {
-                let encoder = url.appendingPathComponent("AudioEncoder.mlmodelc")
-                if fm.fileExists(atPath: encoder.path) {
+                if Self.isCompleteModelFolder(at: url) {
                     return url
+                } else {
+                    incompleteFolders.append(url)
                 }
             }
+        }
+        // Clean up corrupt/partial download folders so WhisperKit re-downloads cleanly instead of failing forever.
+        for bad in incompleteFolders {
+            SkyHogLogger.info("Removing incomplete WhisperKit cache folder: \(bad.lastPathComponent)")
+            try? fm.removeItem(at: bad)
         }
         return nil
     }
@@ -397,6 +302,31 @@ actor LocalSTTEngine {
         return stripped
     }
 
+    private func buildAppleContextualStrings() -> [String] {
+        if let cached = cachedAppleContextualStrings {
+            return cached
+        }
+        let installed = NativeActions.discoverInstalledAppNames()
+        let base: [String] = [
+            "OpenCode", "Amphetamine", "SkyHog", "Skydive", "ChatGPT", "DeepSeek",
+            "Telegram", "YouTube", "Safari", "Chrome", "Finder", "Terminal", "Kleki", "Spotify",
+            "AmneziaVPN", "Discord", "VS Code", "Cursor", "Notion", "Obsidian",
+            "буфер обмена", "скриншот", "Загрузки", "домашняя папка", "стикмен", "кисть", "непрозрачность",
+            "новый диалог", "сбрось контекст", "стоп", "пауза", "дальше", "продолжай", "отбой", "закройся", "замьють"
+        ]
+        var merged: [String] = []
+        var seen: Set<String> = []
+        for term in base + installed {
+            let key = term.lowercased()
+            guard !seen.contains(key), term.count <= 28 else { continue }
+            seen.insert(key)
+            merged.append(term)
+            if merged.count >= 80 { break }
+        }
+        cachedAppleContextualStrings = merged
+        return merged
+    }
+
     private func transcribeWithAppleSpeech(
         samples: [Float],
         languageMode: STTLanguageMode
@@ -424,22 +354,88 @@ actor LocalSTTEngine {
         }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = false
+        request.shouldReportPartialResults = true
+        request.taskHint = .dictation
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        request.contextualStrings = buildAppleContextualStrings()
         request.append(pcmBuffer)
         request.endAudio()
 
         return try await withCheckedThrowingContinuation { continuation in
-            var completed = false
-            recognizer.recognitionTask(with: request) { result, error in
-                guard !completed else { return }
-                if let error {
-                    completed = true
-                    continuation.resume(throwing: error)
-                } else if let result, result.isFinal {
-                    completed = true
-                    continuation.resume(returning: result.bestTranscription.formattedString)
+            final class CompletionBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var completed = false
+                private var bestPartial: String = ""
+                var task: SFSpeechRecognitionTask?
+                private let continuation: CheckedContinuation<String, Error>
+
+                init(_ continuation: CheckedContinuation<String, Error>) {
+                    self.continuation = continuation
                 }
+
+                func recordPartial(_ text: String) {
+                    lock.lock()
+                    if !text.isEmpty {
+                        bestPartial = text
+                    }
+                    lock.unlock()
+                }
+
+                func currentBestPartial() -> String {
+                    lock.withLock { bestPartial }
+                }
+
+                func finish(_ result: Result<String, Error>) {
+                    lock.lock()
+                    guard !completed else {
+                        lock.unlock()
+                        return
+                    }
+                    completed = true
+                    let t = task
+                    task = nil
+                    lock.unlock()
+                    t?.cancel()
+                    continuation.resume(with: result)
+                }
+            }
+
+            let box = CompletionBox(continuation)
+            box.task = recognizer.recognitionTask(with: request) { result, error in
+                if let result {
+                    let transcript = result.bestTranscription.formattedString
+                    box.recordPartial(transcript)
+                    if result.isFinal {
+                        box.finish(.success(transcript))
+                        return
+                    }
+                }
+                if let error {
+                    let nsErr = error as NSError
+                    let desc = nsErr.localizedDescription.lowercased()
+                    // Ignore routine non-speech / cancelled errors so background noise in live mode never throws.
+                    let isBenignNoSpeech = nsErr.code == 1110
+                        || nsErr.code == 203
+                        || nsErr.code == 216
+                        || desc.contains("no speech")
+                        || desc.contains("canceled")
+                        || desc.contains("cancelled")
+                    if isBenignNoSpeech {
+                        box.finish(.success(box.currentBestPartial()))
+                    } else {
+                        let partial = box.currentBestPartial()
+                        if !partial.isEmpty {
+                            box.finish(.success(partial))
+                        } else {
+                            box.finish(.failure(error))
+                        }
+                    }
+                }
+            }
+
+            // Safety timeout (4.5s) so Apple Speech can never stall the live Skydive loop.
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 4.5) {
+                box.finish(.success(box.currentBestPartial()))
             }
         }
     }

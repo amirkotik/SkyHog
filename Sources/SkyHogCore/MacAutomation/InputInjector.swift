@@ -9,12 +9,45 @@ enum MouseButtonKind: String, Sendable {
 }
 
 /// Low-level macOS input injector with:
-/// 1. Magic `CGEventSourceUserData` tag so `FnKeyMonitor` distinguishes agent events from physical user mouse takeover.
-/// 2. Layout-independent physical `CGKeyCode` hotkeys (work regardless of RU/EN layout).
-/// 3. Bulletproof Cyrillic + English + Emoji + multiline typing via Unicode events & atomic Pasteboard backup/restore.
-final class InputInjector: Sendable {
+/// 1. Magic `CGEventSourceUserData` tag + synthetic cursor activity window so `FnKeyMonitor` never falsely pauses on agent drags/strokes.
+/// 2. Configurable Skydive `MouseSpeed` (smooth / fast / instant) + live multi-stroke `drawStrokes` for canvas apps.
+/// 3. Layout-independent physical `CGKeyCode` hotkeys and bulletproof RU/EN/Emoji typing.
+final class InputInjector: @unchecked Sendable {
     /// ASCII "SKYHOG" encoded in 48 bits to tag all synthetic events.
     static let skyHogEventTag: Int64 = 0x534B59484F47
+
+    private static let syntheticLock = NSLock()
+    private static var lastSyntheticTime: CFAbsoluteTime = 0
+    private static var lastSyntheticPoint: CGPoint = .zero
+
+    private let configLock = NSLock()
+    private var _mouseSpeed: MouseSpeed = .fast
+
+    var mouseSpeed: MouseSpeed {
+        get { configLock.withLock { _mouseSpeed } }
+        set { configLock.withLock { _mouseSpeed = newValue } }
+    }
+
+    static func recordSyntheticCursor(at point: CGPoint) {
+        syntheticLock.lock()
+        lastSyntheticTime = CFAbsoluteTimeGetCurrent()
+        lastSyntheticPoint = point
+        syntheticLock.unlock()
+    }
+
+    static func isRecentSyntheticCursor(at point: CGPoint, withinSeconds: Double = 0.18) -> Bool {
+        syntheticLock.lock()
+        let age = CFAbsoluteTimeGetCurrent() - lastSyntheticTime
+        let lastPt = lastSyntheticPoint
+        syntheticLock.unlock()
+        if age <= withinSeconds {
+            return true
+        }
+        if age <= 0.45 && hypot(point.x - lastPt.x, point.y - lastPt.y) <= 28 {
+            return true
+        }
+        return false
+    }
 
     private func makeSource() -> CGEventSource? {
         let src = CGEventSource(stateID: .hidSystemState)
@@ -22,15 +55,18 @@ final class InputInjector: Sendable {
         return src
     }
 
-    private func stampAndPost(_ event: CGEvent?) {
+    private func stampAndPost(_ event: CGEvent?, cursorPoint: CGPoint? = nil) {
         guard let event else { return }
+        if let pt = cursorPoint {
+            Self.recordSyntheticCursor(at: pt)
+        }
         event.setIntegerValueField(.eventSourceUserData, value: Self.skyHogEventTag)
         event.post(tap: .cghidEventTap)
     }
 
     // MARK: - Mouse Actions (Global Top-Left Logical Points)
 
-    func move(to point: CGPoint) {
+    func move(to point: CGPoint, cursorBadge: String? = nil) {
         let src = makeSource()
         let moveEvent = CGEvent(
             mouseEventSource: src,
@@ -38,23 +74,39 @@ final class InputInjector: Sendable {
             mouseCursorPosition: point,
             mouseButton: .left
         )
-        stampAndPost(moveEvent)
+        stampAndPost(moveEvent, cursorPoint: point)
+        if let badge = cursorBadge {
+            Task { @MainActor in
+                ActionOverlayController.shared.updateAICursor(at: point, badge: badge)
+            }
+        }
     }
 
-    func moveSmoothly(to target: CGPoint) {
+    func moveSmoothly(to target: CGPoint, cursorBadge: String? = nil) {
+        let speed = mouseSpeed
         let src = makeSource()
         let start = CGEvent(source: nil)?.location ?? target
-        let dist = hypot(target.x - start.x, target.y - start.y)
+        let dx = target.x - start.x
+        let dy = target.y - start.y
+        let dist = hypot(dx, dy)
 
-        if dist > 20 {
-            let steps = 5
+        if dist > 20 && speed != .instant {
+            // Subtle natural quadratic arc + ease-out cubic glide — Skydive-like fluid presence
+            let steps = speed.glideSteps
+            let arcScale = min(22.0, dist * 0.06)
+            let nx = -dy / dist
+            let ny = dx / dist
+            let ctrl = CGPoint(
+                x: (start.x + target.x) * 0.5 + nx * arcScale,
+                y: (start.y + target.y) * 0.5 + ny * arcScale
+            )
             for i in 1...steps {
-                let t = CGFloat(i) / CGFloat(steps)
-                // Smooth ease-out curve so hover menus & web UIs register cleanly
-                let eased = 1 - pow(1 - t, 2)
+                let rawT = CGFloat(i) / CGFloat(steps)
+                let t = 1 - pow(1 - rawT, 3) // Smooth ease-out cubic
+                let omt = 1 - t
                 let pt = CGPoint(
-                    x: start.x + (target.x - start.x) * eased,
-                    y: start.y + (target.y - start.y) * eased
+                    x: omt * omt * start.x + 2 * omt * t * ctrl.x + t * t * target.x,
+                    y: omt * omt * start.y + 2 * omt * t * ctrl.y + t * t * target.y
                 )
                 let moveEvent = CGEvent(
                     mouseEventSource: src,
@@ -62,13 +114,23 @@ final class InputInjector: Sendable {
                     mouseCursorPosition: pt,
                     mouseButton: .left
                 )
-                stampAndPost(moveEvent)
-                usleep(9_000)
+                stampAndPost(moveEvent, cursorPoint: pt)
+                if let badge = cursorBadge {
+                    Task { @MainActor in
+                        ActionOverlayController.shared.updateAICursor(at: pt, badge: badge)
+                    }
+                }
+                usleep(speed.glideStepDelayUs)
             }
         } else {
-            move(to: target)
-            usleep(10_000)
+            move(to: target, cursorBadge: cursorBadge)
+            usleep(speed == .instant ? 4_000 : 8_000)
         }
+    }
+
+    func hover(at point: CGPoint) {
+        moveSmoothly(to: point, cursorBadge: "Наведение")
+        usleep(40_000)
     }
 
     func click(at point: CGPoint, button: MouseButtonKind = .left, clickCount: Int = 1) {
@@ -78,8 +140,9 @@ final class InputInjector: Sendable {
         let cgButton: CGMouseButton = button == .left ? .left : .right
 
         // Smooth glide into target triggers hover menus & Electron/Web hit-testing cleanly.
-        moveSmoothly(to: point)
-        usleep(15_000)
+        let badge = button == .right ? "ПКМ" : (clickCount >= 2 ? "Двойной клик" : "Клик")
+        moveSmoothly(to: point, cursorBadge: badge)
+        usleep(14_000)
 
         // Subtle Skydive-style click ring overlay (non-blocking, excluded from screenshots).
         let isRight = (button == .right)
@@ -105,19 +168,20 @@ final class InputInjector: Sendable {
             )
             up?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
 
-            stampAndPost(down)
-            usleep(20_000)
-            stampAndPost(up)
+            stampAndPost(down, cursorPoint: point)
+            usleep(18_000)
+            stampAndPost(up, cursorPoint: point)
             if count < clampedClicks {
-                usleep(35_000)
+                usleep(32_000)
             }
         }
     }
 
     func drag(from start: CGPoint, to end: CGPoint) {
+        let speed = mouseSpeed
         let src = makeSource()
-        move(to: start)
-        usleep(30_000)
+        moveSmoothly(to: start, cursorBadge: "Перетаскиваю")
+        usleep(22_000)
 
         let down = CGEvent(
             mouseEventSource: src,
@@ -125,10 +189,10 @@ final class InputInjector: Sendable {
             mouseCursorPosition: start,
             mouseButton: .left
         )
-        stampAndPost(down)
-        usleep(40_000)
+        stampAndPost(down, cursorPoint: start)
+        usleep(30_000)
 
-        let steps = 16
+        let steps = speed == .instant ? 10 : 16
         for i in 1...steps {
             let t = CGFloat(i) / CGFloat(steps)
             let intermediate = CGPoint(
@@ -141,8 +205,11 @@ final class InputInjector: Sendable {
                 mouseCursorPosition: intermediate,
                 mouseButton: .left
             )
-            stampAndPost(dragEvent)
-            usleep(12_000)
+            stampAndPost(dragEvent, cursorPoint: intermediate)
+            Task { @MainActor in
+                ActionOverlayController.shared.updateAICursor(at: intermediate, badge: "Перетаскиваю")
+            }
+            usleep(speed.dragStepDelayUs)
         }
 
         let up = CGEvent(
@@ -151,12 +218,87 @@ final class InputInjector: Sendable {
             mouseCursorPosition: end,
             mouseButton: .left
         )
-        stampAndPost(up)
+        stampAndPost(up, cursorPoint: end)
+    }
+
+    /// Smoothly draws one or more continuous multi-point mouse strokes directly on canvas apps
+    /// (Kleki, Excalidraw, Figma, Freeform, Preview, Photoshop) using live tagged `CGEvent`s — zero shell scripts!
+    func drawStrokes(_ strokes: [[CGPoint]], shouldStop: (() -> Bool)? = nil) -> Int {
+        let speed = mouseSpeed
+        let src = makeSource()
+        var completedStrokes = 0
+
+        for stroke in strokes {
+            if shouldStop?() == true { break }
+            guard let first = stroke.first else { continue }
+
+            // Move smoothly to stroke origin without pressing button
+            moveSmoothly(to: first, cursorBadge: "Рисую")
+            usleep(14_000)
+
+            let down = CGEvent(
+                mouseEventSource: src,
+                mouseType: .leftMouseDown,
+                mouseCursorPosition: first,
+                mouseButton: .left
+            )
+            stampAndPost(down, cursorPoint: first)
+            usleep(18_000)
+
+            var prev = first
+            if stroke.count == 1 {
+                // Single dot / tap on canvas
+                let tiny = CGPoint(x: first.x + 1, y: first.y + 1)
+                let dragDot = CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: tiny, mouseButton: .left)
+                stampAndPost(dragDot, cursorPoint: tiny)
+                usleep(10_000)
+                prev = tiny
+            } else {
+                for next in stroke.dropFirst() {
+                    if shouldStop?() == true { break }
+                    let dist = hypot(next.x - prev.x, next.y - prev.y)
+                    // Dense interpolation every ~10pt keeps brush lines silky-smooth in HTML5/WebGL canvases
+                    let subSteps = max(1, min(24, Int(ceil(dist / 10.0))))
+                    for s in 1...subSteps {
+                        let t = CGFloat(s) / CGFloat(subSteps)
+                        let pt = CGPoint(
+                            x: prev.x + (next.x - prev.x) * t,
+                            y: prev.y + (next.y - prev.y) * t
+                        )
+                        let dragEvent = CGEvent(
+                            mouseEventSource: src,
+                            mouseType: .leftMouseDragged,
+                            mouseCursorPosition: pt,
+                            mouseButton: .left
+                        )
+                        stampAndPost(dragEvent, cursorPoint: pt)
+                        if s == subSteps || s % 3 == 0 {
+                            Task { @MainActor in
+                                ActionOverlayController.shared.updateAICursor(at: pt, badge: "Рисую")
+                            }
+                        }
+                        usleep(speed.strokeStepDelayUs)
+                    }
+                    prev = next
+                }
+            }
+
+            let up = CGEvent(
+                mouseEventSource: src,
+                mouseType: .leftMouseUp,
+                mouseCursorPosition: prev,
+                mouseButton: .left
+            )
+            stampAndPost(up, cursorPoint: prev)
+            usleep(22_000)
+            completedStrokes += 1
+        }
+        return completedStrokes
     }
 
     func scroll(at point: CGPoint, deltaX: Int32, deltaY: Int32) {
-        move(to: point)
-        usleep(20_000)
+        move(to: point, cursorBadge: deltaY < 0 ? "Скролл ↓" : "Скролл ↑")
+        usleep(18_000)
         let src = makeSource()
         let event = CGEvent(
             scrollWheelEvent2Source: src,
@@ -166,7 +308,7 @@ final class InputInjector: Sendable {
             wheel2: deltaX,
             wheel3: 0
         )
-        stampAndPost(event)
+        stampAndPost(event, cursorPoint: point)
     }
 
     // MARK: - Layout-Independent Text Typing (RU + EN + Emoji + Multiline)

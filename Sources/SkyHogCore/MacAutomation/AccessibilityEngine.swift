@@ -18,13 +18,28 @@ struct UIElementInfo: Identifiable, Sendable {
     }
 
     var compactDescription: String {
+        compactDescription(in: nil)
+    }
+
+    /// Formats element coordinates strictly in the VLM screenshot image coordinate space (when `geometry` is provided),
+    /// eliminating any logical-vs-image scaling drift on downscaled or multi-monitor screens.
+    func compactDescription(in geometry: DisplayGeometry?) -> String {
         let label = !title.isEmpty ? "\"\(title)\"" : (valuePreview.isEmpty ? "" : "val=\"\(valuePreview)\"")
         let focusMark = isFocused ? " [focused]" : ""
-        let x = Int(round(frame.origin.x))
-        let y = Int(round(frame.origin.y))
-        let w = Int(round(frame.width))
-        let h = Int(round(frame.height))
-        return "[#\(id)] \(role) \(label)\(focusMark) (x:\(x), y:\(y), w:\(w), h:\(h))"
+        let rect: CGRect
+        if let geometry {
+            let origin = CoordinateMapper.globalCGPointToImagePoint(frame.origin, geometry: geometry)
+            let w = frame.width / max(0.0001, geometry.scaleXToLogical)
+            let h = frame.height / max(0.0001, geometry.scaleYToLogical)
+            rect = CGRect(x: origin.x, y: origin.y, width: w, height: h)
+        } else {
+            rect = frame
+        }
+        let cx = Int(round(rect.midX))
+        let cy = Int(round(rect.midY))
+        let w = Int(round(rect.width))
+        let h = Int(round(rect.height))
+        return "[#\(id)] \(role) \(label)\(focusMark) @(x:\(cx), y:\(cy), \(w)x\(h))"
     }
 }
 
@@ -36,14 +51,14 @@ struct UISnapshot: Sendable {
     let elements: [UIElementInfo]
     let treeHash: Int
 
-    func formattedSummary(maxElements: Int = 100) -> String {
+    func formattedSummary(maxElements: Int = 100, geometry: DisplayGeometry? = nil) -> String {
         var lines: [String] = [
             "Активное приложение: \(appName) (\(bundleIdentifier), pid=\(pid))",
             "Активное окно: \(windowTitle.isEmpty ? "(без заголовка)" : windowTitle)",
             "Интерактивных элементов: \(elements.count)"
         ]
         for el in elements.prefix(maxElements) {
-            lines.append(el.compactDescription)
+            lines.append(el.compactDescription(in: geometry))
         }
         return lines.joined(separator: "\n")
     }
@@ -115,7 +130,8 @@ final class AccessibilityEngine: @unchecked Sendable {
         maxElements: Int = 90,
         maxDepth: Int = 12,
         maxVisitedNodes: Int = 550,
-        timeBudgetSeconds: Double = 0.30
+        timeBudgetSeconds: Double = 0.30,
+        privacyExcludedApps: [String] = []
     ) -> UISnapshot {
         guard let frontApp = NSWorkspace.shared.frontmostApplication else {
             return UISnapshot(appName: "Unknown", bundleIdentifier: "", pid: 0, windowTitle: "", elements: [], treeHash: 0)
@@ -124,6 +140,18 @@ final class AccessibilityEngine: @unchecked Sendable {
         let pid = frontApp.processIdentifier
         let appName = frontApp.localizedName ?? "App"
         let bundleId = frontApp.bundleIdentifier ?? ""
+
+        // Privacy Shield: never read AX UI tree from protected password managers or banking apps.
+        if PrivacyShieldMatcher.isProtectedApp(name: appName, bundleIdentifier: bundleId, excludedApps: privacyExcludedApps) {
+            return UISnapshot(
+                appName: appName,
+                bundleIdentifier: bundleId,
+                pid: pid,
+                windowTitle: "[Privacy Shield: защищённое приложение скрыто от ИИ]",
+                elements: [],
+                treeHash: 0
+            )
+        }
 
         guard AXIsProcessTrusted() else {
             return UISnapshot(
@@ -271,6 +299,117 @@ final class AccessibilityEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return elementInfos.values.sorted { $0.id < $1.id }
+    }
+
+    /// Resolves the live AX element under a global CoreGraphics Top-Left point (used by `SafetyGate` for `click(x, y)`).
+    func elementInfoAtPoint(_ cgPoint: CGPoint) -> UIElementInfo? {
+        guard AXIsProcessTrusted() else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        var found: AXUIElement?
+        let err = AXUIElementCopyElementAtPosition(systemWide, Float(cgPoint.x), Float(cgPoint.y), &found)
+        guard err == .success, let el = found else { return nil }
+        let role = copyString(el, attribute: kAXRoleAttribute) ?? ""
+        let title = bestLabel(for: el)
+        let valueStr = previewValue(for: el)
+        let frame = elementFrame(el)
+        return UIElementInfo(
+            id: 0,
+            role: role,
+            title: truncate(title, max: 60),
+            valuePreview: truncate(valueStr, max: 40),
+            frame: frame,
+            isEnabled: copyBool(el, attribute: kAXEnabledAttribute) ?? true,
+            isFocused: false,
+            actions: copyActionNames(el)
+        )
+    }
+
+    /// Reads the currently selected text in the frontmost app via Accessibility (`AXSelectedText`).
+    func readSelectedText(privacyExcludedApps: [String] = []) -> String? {
+        guard AXIsProcessTrusted(), let frontApp = NSWorkspace.shared.frontmostApplication else { return nil }
+        if PrivacyShieldMatcher.isProtectedApp(
+            name: frontApp.localizedName ?? "",
+            bundleIdentifier: frontApp.bundleIdentifier ?? "",
+            excludedApps: privacyExcludedApps
+        ) {
+            return nil
+        }
+        let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+        guard let focused = copyAXElement(appEl, attribute: kAXFocusedUIElementAttribute) else { return nil }
+        if copyString(focused, attribute: kAXSubroleAttribute) == "AXSecureTextField" {
+            return nil
+        }
+        if let selected = copyString(focused, attribute: kAXSelectedTextAttribute), !selected.isEmpty {
+            return selected
+        }
+        return nil
+    }
+
+    /// Native macOS window management (`maximize`, `tile_left`, `tile_right`, `center`, `minimize`, `close`) via AXWindow.
+    func manageFrontmostWindow(action: String) -> (success: Bool, message: String) {
+        guard AXIsProcessTrusted(), let frontApp = NSWorkspace.shared.frontmostApplication else {
+            return (false, "Нет активного окна или разрешения Accessibility.")
+        }
+        let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+        guard let window = copyAXElement(appEl, attribute: kAXFocusedWindowAttribute)
+            ?? copyAXElementArray(appEl, attribute: kAXWindowsAttribute).first else {
+            return (false, "Не удалось найти активное окно приложения \(frontApp.localizedName ?? "").")
+        }
+
+        let lower = action.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        switch lower {
+        case "minimize":
+            let err = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+            return (err == .success, err == .success ? "Окно свёрнуто." : "Не удалось свернуть окно.")
+
+        case "close":
+            if let closeBtn = copyAXElement(window, attribute: kAXCloseButtonAttribute) {
+                let err = AXUIElementPerformAction(closeBtn, kAXPressAction as CFString)
+                return (err == .success, err == .success ? "Окно закрыто." : "Не удалось закрыть окно.")
+            }
+            return (false, "Кнопка закрытия окна недоступна.")
+
+        case "maximize", "tile_left", "tile_right", "center":
+            guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+                return (false, "Не удалось определить размеры экрана.")
+            }
+            let mainHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+            let visible = screen.visibleFrame
+            // Convert AppKit Bottom-Left visibleFrame to CoreGraphics Top-Left.
+            let cgTopY = mainHeight - visible.maxY
+            let targetRect: CGRect
+            switch lower {
+            case "maximize":
+                targetRect = CGRect(x: visible.minX, y: cgTopY, width: visible.width, height: visible.height)
+            case "tile_left":
+                targetRect = CGRect(x: visible.minX, y: cgTopY, width: floor(visible.width / 2.0), height: visible.height)
+            case "tile_right":
+                let halfW = floor(visible.width / 2.0)
+                targetRect = CGRect(x: visible.minX + halfW, y: cgTopY, width: visible.width - halfW, height: visible.height)
+            default: // center
+                let cur = elementFrame(window)
+                let w = cur.width > 120 ? min(cur.width, visible.width) : round(visible.width * 0.72)
+                let h = cur.height > 120 ? min(cur.height, visible.height) : round(visible.height * 0.78)
+                targetRect = CGRect(
+                    x: visible.minX + round((visible.width - w) / 2.0),
+                    y: cgTopY + round((visible.height - h) / 2.0),
+                    width: w,
+                    height: h
+                )
+            }
+            var pos = targetRect.origin
+            var size = targetRect.size
+            if let posVal = AXValueCreate(.cgPoint, &pos), let sizeVal = AXValueCreate(.cgSize, &size) {
+                _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
+                _ = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeVal)
+                _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
+                return (true, "Окно \(frontApp.localizedName ?? "") настроено: \(lower).")
+            }
+            return (false, "Не удалось изменить геометрию окна.")
+
+        default:
+            return (false, "Неизвестное действие с окном: \(action).")
+        }
     }
 
     /// Clicks element by cached `#id`:

@@ -290,6 +290,46 @@ final class NativeActions: Sendable {
         return (false, "Код выхода \(res.exitCode)\n\(clipped)")
     }
 
+    func readClipboard() -> String {
+        let str = NSPasteboard.general.string(forType: .string) ?? ""
+        if str.count > 3500 {
+            return String(str.prefix(3500)) + "\n…[буфер обрезан]"
+        }
+        return str
+    }
+
+    func writeClipboard(_ text: String) -> (success: Bool, message: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let ok = pb.setString(text, forType: .string)
+        return (ok, ok ? "Скопировано в буфер обмена (\(text.count) симв.)." : "Не удалось записать в буфер обмена.")
+    }
+
+    func runShortcut(name: String, input: String? = nil) async -> (success: Bool, message: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return (false, "Не указано имя быстрой команды (Shortcut).")
+        }
+        var args = ["run", trimmed]
+        var tempInputURL: URL?
+        if let input, !input.isEmpty {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("skyhog-shortcut-\(UUID().uuidString).txt")
+            if (try? input.write(to: tmp, atomically: true, encoding: .utf8)) != nil {
+                tempInputURL = tmp
+                args += ["--input-path", tmp.path]
+            }
+        }
+        defer {
+            if let tempInputURL { try? FileManager.default.removeItem(at: tempInputURL) }
+        }
+        let res = await runProcess(executable: "/usr/bin/shortcuts", arguments: args, timeoutSeconds: 25)
+        if res.exitCode == 0 {
+            let out = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (true, out.isEmpty ? "Быстрая команда «\(trimmed)» выполнена." : out)
+        }
+        return (false, "Ошибка Shortcut «\(trimmed)»: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
+
     func systemContextSummary() -> String {
         let front = NSWorkspace.shared.frontmostApplication
         let appName = front?.localizedName ?? "Unknown"

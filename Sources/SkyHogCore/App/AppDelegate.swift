@@ -43,6 +43,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         AppState.shared.fnKeyMonitor.stop()
         AppState.shared.headsetMonitor.stop()
         AppState.shared.audioCapture.abortCapture()
+        ActionOverlayController.shared.clearAnnotations()
+        ActionOverlayController.shared.hideAICursor()
+        let registry = AppState.shared.toolRegistry
+        Task {
+            await registry.stopLiveCaptureSession()
+            await registry.mcpManager.shutdownAll()
+        }
     }
 
     private func showFirstLaunchOnboarding(appState: AppState) {

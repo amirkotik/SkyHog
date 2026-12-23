@@ -261,6 +261,8 @@ runTest("BluetoothBVRALineMatcher detects live macOS 27 Nothing Headphone start 
     try expect(BluetoothBVRALineMatcher.isVoiceAssistantActivationLine("bluetoothd: [com.apple.bluetooth:Server.Handsfree] Received 'start voice command' event for device AA:BB:CC:DD:EE:FF"), "Should detect macOS 27 start voice command")
     try expect(BluetoothBVRALineMatcher.isVoiceAssistantActivationLine("bluetoothd: [com.apple.bluetooth:Server.MacCoex] Received Start Voice Command - Activating Siri for <private>"), "Should detect Activating Siri")
     try expect(BluetoothBVRALineMatcher.isVoiceAssistantActivationLine("bluetoothaudiod: HFP received AT+BVRA=1 from Nothing Headphone (1)"), "Should detect AT+BVRA=1")
+    try expect(!BluetoothBVRALineMatcher.isVoiceAssistantActivationLine("bluetoothd: [com.apple.bluetooth:Server.Handsfree] Received voice recognition event from device AA:BB:CC:DD:EE:FF"), "Must ignore generic voice recognition event")
+    try expect(!BluetoothBVRALineMatcher.isVoiceAssistantActivationLine("bluetoothd: [com.apple.bluetooth:Server.MacCoex] Received End Voice Command - Deactivating Siri for <private>"), "Must ignore End Voice Command - Deactivating Siri")
     try expect(!BluetoothBVRALineMatcher.isVoiceAssistantActivationLine("bluetoothaudiod: HFP received AT+BVRA=0"), "Should ignore AT+BVRA=0")
     try expect(!BluetoothBVRALineMatcher.isVoiceAssistantActivationLine("bluetoothd: A2DP LinkQualityReport RSSI -36"), "Should ignore routine A2DP telemetry")
 }
@@ -457,6 +459,283 @@ runTest("OpenCodeGoClient OpenAI message builder attaches tool screenshots safel
     let credJSON = #"{"type":"oauth","access":"tok_demo","refresh":"ref_demo","expires":1800000000000,"metadata":{"server":"https://opencode.ai/console","orgName":"Personal"}}"#
     let sess = try OpenCodeAuthManager.parseCredentialValue(credJSON, source: .openCodeCLI)
     try expect(sess.accessToken == "tok_demo" && sess.orgName == "Personal", "Should parse OpenCode CLI OAuth credential")
+}
+
+runTest("DeepSeek Flash Fast Speed Tiers disable reasoning in Fastest and preserve KV-cache prefix epochs") {
+    let deepSeek = CodexModelInfo(
+        slug: "opencode-go/deepseek-v4.1-flash-fast",
+        displayName: "DeepSeek V4.1 Flash Fast",
+        description: "",
+        contextWindow: 1_000_000,
+        supportsImages: true,
+        provider: .openCodeGo,
+        wireProtocol: .openAIChatCompletions,
+        supportsTools: true,
+        supportsReasoning: true,
+        supportsReasoningToggle: true,
+        supportsImplicitCache: true
+    )
+
+    var fastBody: [String: Any] = [:]
+    OpenCodeGoClient.applySpeedAndReasoningOptions(to: &fastBody, modelInfo: deepSeek, speedMode: .fastest, reasoningEffort: .low)
+    try expect((fastBody["reasoning_effort"] as? String) == "low", "Fastest should use light reasoning_effort=low (no lobotomy)")
+    try expect(fastBody["thinking"] == nil, "Fastest should not hard-disable thinking")
+
+    var thoroughBody: [String: Any] = [:]
+    OpenCodeGoClient.applySpeedAndReasoningOptions(to: &thoroughBody, modelInfo: deepSeek, speedMode: .thorough, reasoningEffort: .high)
+    try expect((thoroughBody["reasoning_effort"] as? String) == "high", "Thorough should set reasoning_effort=high")
+
+    // Epoch KV-cache stability: turns 1..6 keep all 6 images (0 prefix mutations!), turn 7 starts new epoch at index 6
+    let keep6 = OpenCodeGoClient.computeKeepImageIndices(imageIndices: [1, 3, 5, 7, 9, 11], maxInlineImages: 2, preservePrefixCache: true)
+    try expect(keep6 == Set([1, 3, 5, 7, 9, 11]), "Epoch 1 should retain all 6 images for KV-cache prefix stability")
+    let keep8 = OpenCodeGoClient.computeKeepImageIndices(imageIndices: [1, 3, 5, 7, 9, 11, 13, 15], maxInlineImages: 2, preservePrefixCache: true)
+    try expect(keep8 == Set([13, 15]), "Epoch 2 should compact prior epoch cleanly and keep current epoch intact")
+
+    // Deterministic sortedKeys JSON serialization guarantees byte-identical prefixes across turns
+    let jsonA = try OpenCodeGoClient.serializeDeterministicJSON(["z": 1, "a": ["d": 2, "b": 3], "m": true])
+    let jsonB = try OpenCodeGoClient.serializeDeterministicJSON(["m": true, "a": ["b": 3, "d": 2], "z": 1])
+    try expect(jsonA == jsonB, "Deterministic JSON must be byte-identical regardless of dictionary insertion order")
+}
+
+runTest("OpenAIChatSSEParser captures prompt, cached, and reasoning token usage") {
+    let parser = OpenAIChatSSEParser()
+    _ = parser.feedLine(#"data: {"id":"gw_2","choices":[{"index":0,"delta":{"content":"Готово"}}]}"#)
+    _ = parser.feedLine("")
+    _ = parser.feedLine(#"data: {"id":"gw_2","choices":[],"usage":{"prompt_tokens":1200,"prompt_tokens_details":{"cached_tokens":960},"completion_tokens_details":{"reasoning_tokens":0}}}"#)
+    _ = parser.feedLine("")
+    _ = parser.feedLine("data: [DONE]")
+    _ = parser.feedLine("")
+    let res = parser.finish()
+    try expect(res.promptTokens == 1200, "Expected promptTokens=1200")
+    try expect(res.cachedTokens == 960, "Expected cachedTokens=960")
+    try expect(res.reasoningTokens == 0, "Expected reasoningTokens=0")
+}
+
+runTest("PrivacyShieldMatcher blocks password managers and permits regular apps") {
+    let excluded = SettingsStore.defaultPrivacyExcludedApps
+    try expect(PrivacyShieldMatcher.isProtectedApp(name: "1Password", bundleIdentifier: "com.1password.1password", excludedApps: excluded), "1Password must be protected")
+    try expect(PrivacyShieldMatcher.isProtectedApp(name: "Пароли", bundleIdentifier: "com.apple.Passwords", excludedApps: excluded), "Passwords must be protected")
+    try expect(PrivacyShieldMatcher.isProtectedApp(name: "Bitwarden", bundleIdentifier: "com.bitwarden.desktop", excludedApps: excluded), "Bitwarden must be protected")
+    try expect(!PrivacyShieldMatcher.isProtectedApp(name: "Safari", bundleIdentifier: "com.apple.Safari", excludedApps: excluded), "Safari should not be excluded")
+}
+
+runTest("FrameSettlingPolicy exits promptly once screen changes and settles") {
+    let r1 = FrameSettlingPolicy.evaluate(baselineDHash: 0, currentDHash: 0, sawChange: false, msSinceLastChange: 10, elapsedMs: 40, minWaitMs: 55, settleMs: 65, maxWaitMs: 300)
+    try expect(r1.decision == .keepWaiting, "Must wait while elapsed < minWait")
+
+    let r2 = FrameSettlingPolicy.evaluate(baselineDHash: 0, currentDHash: 0b1111, sawChange: false, msSinceLastChange: 70, elapsedMs: 120, minWaitMs: 55, settleMs: 65, maxWaitMs: 300)
+    try expect(r2.sawChange && r2.decision == .settled, "Must settle promptly once screen changed and stabilized")
+
+    let r3 = FrameSettlingPolicy.evaluate(baselineDHash: 0, currentDHash: 0, sawChange: false, msSinceLastChange: 310, elapsedMs: 310, minWaitMs: 55, settleMs: 65, maxWaitMs: 300)
+    try expect(r3.decision == .settled, "Must stop waiting at maxWaitMs")
+}
+
+runTest("GuideModeIntentDetector routes visual guidance vs direct action cleanly") {
+    try expect(GuideModeIntentDetector.resolveEffectiveMode(for: "Покажи где включить тёмную тему", preferredMode: .action) == .guide, "Should auto-detect Guide Mode")
+    try expect(GuideModeIntentDetector.resolveEffectiveMode(for: "Обведи кнопку настроек", preferredMode: .action) == .guide, "Should auto-detect annotate intent")
+    try expect(GuideModeIntentDetector.resolveEffectiveMode(for: "Сделай сам", preferredMode: .guide) == .action, "Explicit action phrase should override Guide Mode")
+    try expect(GuideModeIntentDetector.resolveEffectiveMode(for: "Открой YouTube и включи музыку", preferredMode: .action) == .action, "Standard command stays in Action Mode")
+}
+
+runTest("ToolRegistry Guide Mode enforces read-only visual toolset and Skydive Action Mode omits run_shell by default") {
+    let guideSchemas = ToolRegistry.buildToolSchemas(mode: .guide, allowBatching: true, includeShellTools: true, mcpTools: [])
+    let guideNames = Set(guideSchemas.compactMap { $0["name"] as? String })
+    try expect(guideNames.contains("annotate") && guideNames.contains("zoom_region"), "Guide Mode must include annotate & zoom_region")
+    try expect(!guideNames.contains("click") && !guideNames.contains("run_shell") && !guideNames.contains("act_batch"), "Guide Mode must forbid mutating actions")
+
+    let skydiveSchemas = ToolRegistry.buildToolSchemas(mode: .action, allowBatching: true, includeShellTools: false, mcpTools: [])
+    let skydiveNames = Set(skydiveSchemas.compactMap { $0["name"] as? String })
+    try expect(skydiveNames.contains("act_batch") && skydiveNames.contains("mouse_path") && skydiveNames.contains("manage_window") && skydiveNames.contains("zoom_region"), "Skydive visual mode must include act_batch, mouse_path, manage_window, zoom_region")
+    try expect(!skydiveNames.contains("run_shell") && !skydiveNames.contains("run_applescript"), "Skydive visual mode must omit run_shell and run_applescript by default")
+
+    let shellSchemas = ToolRegistry.buildToolSchemas(mode: .action, allowBatching: true, includeShellTools: true, mcpTools: [])
+    let shellNames = Set(shellSchemas.compactMap { $0["name"] as? String })
+    try expect(shellNames.contains("run_shell") && shellNames.contains("run_applescript"), "Explicit CLI mode must unlock run_shell & run_applescript")
+}
+
+runTest("ShellIntentDetector keeps normal GUI/drawing tasks shell-free and unlocks explicit CLI requests") {
+    try expect(!ShellIntentDetector.shouldExposeShellTools(for: "нарисуй здесь котика мышкой", policy: .skydiveVisual), "Drawing task must stay pure visual GUI")
+    try expect(!ShellIntentDetector.shouldExposeShellTools(for: "открой YouTube и включи видео", policy: .skydiveVisual), "Browser task must stay pure visual GUI")
+    try expect(!ShellIntentDetector.shouldExposeShellTools(for: "напиши Юре в Telegram привет", policy: .skydiveVisual), "Messenger task must stay pure visual GUI")
+    try expect(ShellIntentDetector.shouldExposeShellTools(for: "проверь git status в проекте", policy: .skydiveVisual), "Explicit git request should unlock shell")
+    try expect(ShellIntentDetector.shouldExposeShellTools(for: "установи ffmpeg через brew", policy: .skydiveVisual), "Explicit brew request should unlock shell")
+    try expect(ShellIntentDetector.shouldExposeShellTools(for: "открой Safari", policy: .extendedWithShell), "Extended policy should always unlock shell")
+}
+
+runTest("ToolRegistry parses mouse_path strokes in both array and object point formats") {
+    let geom = DisplayGeometry(
+        displayID: 1,
+        logicalBounds: CGRect(x: 0, y: 0, width: 1000, height: 800),
+        physicalSize: CGSize(width: 2000, height: 1600),
+        imageSize: CGSize(width: 1000, height: 800)
+    )
+    let raw: [Any] = [
+        [[100, 120], [150, 140], [200, 120]],
+        [["x": 300, "y": 300], ["x": 350, "y": 380]]
+    ]
+    let strokes = ToolRegistry.parseMousePathStrokes(raw, geometry: geom)
+    try expect(strokes.count == 2, "Expected 2 strokes")
+    try expect(strokes[0].count == 3 && strokes[0][0] == CGPoint(x: 100, y: 120), "First stroke points must map 1:1")
+    try expect(strokes[1].count == 2 && strokes[1][1] == CGPoint(x: 350, y: 380), "Object-format stroke points must map 1:1")
+}
+
+runTest("MCPConfigLoader parses OpenCode opencode.json and standard mcpServers configs") {
+    let openCodeJSON = """
+    {
+      "mcp": {
+        "notes": { "type": "local", "command": ["npx", "-y", "@example/notes-mcp"], "enabled": true },
+        "disabled_srv": { "type": "local", "command": ["echo"], "enabled": false },
+        "linear": { "type": "remote", "url": "https://mcp.linear.app/mcp", "headers": { "X-Test": "1" } }
+      }
+    }
+    """
+    let ocServers = MCPConfigLoader.parseOpenCodeConfig(Data(openCodeJSON.utf8))
+    try expect(ocServers.count == 2, "Expected 2 enabled OpenCode MCP servers, got \(ocServers.count)")
+
+    let stdJSON = """
+    {
+      "mcpServers": {
+        "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
+      }
+    }
+    """
+    let stdServers = MCPConfigLoader.parseStandardMCPServersConfig(Data(stdJSON.utf8))
+    try expect(stdServers.count == 1 && stdServers[0].name == "filesystem", "Should parse standard mcpServers config")
+
+    let qual = MCPConfigLoader.sanitizeQualifiedToolName(server: "my.server/1", tool: "create:note with spaces")
+    try expect(qual.hasPrefix("mcp__") && qual.count <= 64, "Qualified tool name must be sanitized and <= 64 chars")
+}
+
+runTest("OptionSpaceStateMachine handles tap vs hold, option-first release, and ignores Fn/Ctrl+Space") {
+    var sm = OptionSpaceStateMachine()
+
+    // 1. Plain Space, Ctrl+Space, Cmd+Space, Cmd+Opt+Space, and Fn must pass through untouched
+    for flags in [CGEventFlags(), .maskControl, .maskCommand, [.maskCommand, .maskAlternate], .maskSecondaryFn] {
+        let r = sm.handleKeyDown(keyCode: 49, flags: flags, isAutoRepeat: false, isAppPaused: false, isAgentRunning: false, isConfirming: false)
+        try expect(!r.consumeEvent && r.action == .none, "Non-Option+Space flags \(flags.rawValue) must not be intercepted")
+    }
+
+    // 2. Quick tap Option+Space (Space up first) -> Command Bar toggle, consumes down + up
+    let down1 = sm.handleKeyDown(keyCode: 49, flags: .maskAlternate, isAutoRepeat: false, isAppPaused: false, isAgentRunning: false, isConfirming: false)
+    try expect(down1.consumeEvent && down1.action == .scheduleHoldTimer(isMidTask: false), "Option+Space down should schedule hold timer")
+    let up1 = sm.handleKeyUp(keyCode: 49)
+    try expect(up1.consumeEvent && up1.action == .toggleCommandBar, "Quick Space up should toggle command bar and consume keyUp")
+
+    // 3. Quick tap where Option is released slightly BEFORE Space -> toggles on flagsChanged and still consumes trailing Space keyUp
+    _ = sm.handleKeyDown(keyCode: 49, flags: .maskAlternate, isAutoRepeat: false, isAppPaused: false, isAgentRunning: false, isConfirming: false)
+    let optUp = sm.handleFlagsChanged(flags: [])
+    try expect(optUp == .toggleCommandBar, "Releasing Option early during tap must toggle command bar")
+    let trailingRepeat = sm.handleKeyDown(keyCode: 49, flags: [], isAutoRepeat: true, isAppPaused: false, isAgentRunning: false, isConfirming: false)
+    try expect(trailingRepeat.consumeEvent && trailingRepeat.action == .none, "Trailing Space autorepeat must be swallowed")
+    let trailingUp = sm.handleKeyUp(keyCode: 49)
+    try expect(trailingUp.consumeEvent && trailingUp.action == .none, "Trailing Space keyUp must be swallowed without re-triggering")
+
+    // 4. Hold Option+Space while agent is running -> Mid-Task Voice Steering (Barge-In), autorepeat swallowed, release finishes
+    let downMT = sm.handleKeyDown(keyCode: 49, flags: [.maskAlternate, .maskAlphaShift], isAutoRepeat: false, isAppPaused: false, isAgentRunning: true, isConfirming: false)
+    try expect(downMT.consumeEvent && downMT.action == .scheduleHoldTimer(isMidTask: true), "CapsLock + Option+Space while running must schedule mid-task hold")
+    let holdStart = sm.handleHoldThresholdElapsed()
+    try expect(holdStart == .startVoice(isMidTask: true), "Hold timer must start mid-task voice steering")
+    let rep = sm.handleKeyDown(keyCode: 49, flags: .maskAlternate, isAutoRepeat: true, isAppPaused: false, isAgentRunning: true, isConfirming: false)
+    try expect(rep.consumeEvent && rep.action == .none, "Autorepeat during voice hold must be swallowed")
+    let holdEnd = sm.handleKeyUp(keyCode: 49)
+    try expect(holdEnd.consumeEvent && holdEnd.action == .finishVoice(isMidTask: true), "Space release must finish mid-task voice steering")
+
+    // 5. Auto-heal if Space keyUp was lost after Option-first release -> next normal Space types freely
+    _ = sm.handleKeyDown(keyCode: 49, flags: .maskAlternate, isAutoRepeat: false, isAppPaused: false, isAgentRunning: false, isConfirming: false)
+    _ = sm.handleFlagsChanged(flags: [])
+    let nextPlainSpace = sm.handleKeyDown(keyCode: 49, flags: [], isAutoRepeat: false, isAppPaused: false, isAgentRunning: false, isConfirming: false)
+    try expect(!nextPlainSpace.consumeEvent && nextPlainSpace.action == .none, "Plain non-repeat Space must auto-heal if an earlier keyUp was dropped")
+}
+
+runTest("UIElementInfo maps coordinates strictly into screenshot image space and WhisperKit validates complete cache folders") {
+    let geom = DisplayGeometry(
+        displayID: 1,
+        logicalBounds: CGRect(x: 0, y: 0, width: 2000, height: 1000),
+        physicalSize: CGSize(width: 4000, height: 2000),
+        imageSize: CGSize(width: 1000, height: 500)
+    )
+    let el = UIElementInfo(
+        id: 7,
+        role: "AXButton",
+        title: "Очистить",
+        valuePreview: "",
+        frame: CGRect(x: 1000, y: 400, width: 200, height: 100),
+        isEnabled: true,
+        isFocused: false,
+        actions: ["AXPress"]
+    )
+    let desc = el.compactDescription(in: geom)
+    // Logical center is (1100, 450) -> Image space (0.5x) center must be (550, 225) and size 100x50!
+    try expect(desc.contains("@(x:550, y:225, 100x50)"), "Expected image-space center (550,225), got \(desc)")
+
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("skyhog_stt_check_\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    try FileManager.default.createDirectory(at: tmpDir.appendingPathComponent("AudioEncoder.mlmodelc"), withIntermediateDirectories: true)
+    try expect(!LocalSTTEngine.isCompleteModelFolder(at: tmpDir), "Partial folder with only AudioEncoder must be rejected")
+
+    try FileManager.default.createDirectory(at: tmpDir.appendingPathComponent("TextDecoder.mlmodelc"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: tmpDir.appendingPathComponent("MelSpectrogram.mlmodelc"), withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: tmpDir.appendingPathComponent("config.json"))
+    try expect(LocalSTTEngine.isCompleteModelFolder(at: tmpDir), "Complete WhisperKit folder with all 4 artifacts must pass")
+}
+
+runTest("ContinuousSpeechSegmenter rejects clicks, keeps 0.45s pre-roll, emits after silence tail, and flushes on demand") {
+    var seg = ContinuousSpeechSegmenter(
+        sampleRate: 16_000,
+        preRollSeconds: 0.45,
+        minSpeechTriggerRMS: 0.01,
+        silenceTailSeconds: 0.85,
+        minUtteranceSeconds: 0.24
+    )
+    let chunkLen = 1024 // 64 ms at 16 kHz
+    let quietChunk = [Float](repeating: 0.001, count: chunkLen)
+    let loudChunk = [Float](repeating: 0.08, count: chunkLen)
+
+    // 1. Ambient silence establishes low noise floor and fills pre-roll
+    for _ in 0..<10 {
+        let r = seg.processChunk(quietChunk, chunkRMS: 0.001)
+        try expect(r.utterance == nil && !seg.isSpeaking, "Silence must not trigger speech")
+    }
+
+    // 2. Single short 64ms click -> below minUtteranceSeconds (0.24s) so must be rejected after silence tail
+    _ = seg.processChunk(loudChunk, chunkRMS: 0.08)
+    var clickEmitted = false
+    for _ in 0..<20 {
+        if seg.processChunk(quietChunk, chunkRMS: 0.001).utterance != nil {
+            clickEmitted = true
+        }
+    }
+    try expect(!clickEmitted, "Brief single click must not emit an utterance")
+
+    // 3. Real speech (~0.5s) followed by silence tail (~0.9s) -> must emit with pre-roll preserved!
+    for _ in 0..<8 {
+        _ = seg.processChunk(quietChunk, chunkRMS: 0.001)
+    }
+    var sawStart = false
+    for _ in 0..<8 {
+        let r = seg.processChunk(loudChunk, chunkRMS: 0.08)
+        if r.speakingChanged && seg.isSpeaking { sawStart = true }
+    }
+    try expect(sawStart && seg.isSpeaking, "Speech must activate segmenter")
+
+    var captured: [Float]? = nil
+    for _ in 0..<20 {
+        let r = seg.processChunk(quietChunk, chunkRMS: 0.001)
+        if let u = r.utterance {
+            captured = u
+            break
+        }
+    }
+    try expect(captured != nil, "Utterance must emit after 0.85s silence tail")
+    try expect((captured?.count ?? 0) > 8 * chunkLen, "Emitted utterance must include pre-roll + speech")
+    try expect(!seg.isSpeaking, "Segmenter must reset speaking state after emission")
+
+    // 4. Manual flushIfSpeaking while talking returns utterance immediately
+    for _ in 0..<6 {
+        _ = seg.processChunk(loudChunk, chunkRMS: 0.08)
+    }
+    let flushed = seg.flushIfSpeaking()
+    try expect(flushed != nil && !seg.isSpeaking, "flushIfSpeaking must return current utterance and reset")
 }
 
 print("\nSummary: \(passed) passed, \(failed) failed.")

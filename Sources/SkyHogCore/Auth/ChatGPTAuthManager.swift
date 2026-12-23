@@ -529,7 +529,7 @@ private final class OAuthLoopbackServer: @unchecked Sendable {
       <div class="card">
         <div class="badge">✓</div>
         <h1>ChatGPT подключён</h1>
-        <p>Можно закрыть эту вкладку и вернуться в SkyHog.<br/>Зажмите <strong>Fn</strong>, чтобы дать команду.</p>
+        <p>Можно закрыть эту вкладку и вернуться в SkyHog.<br/>Нажмите или удерживайте <strong>⌥ Space</strong>, чтобы дать команду.</p>
       </div>
     </body>
     </html>

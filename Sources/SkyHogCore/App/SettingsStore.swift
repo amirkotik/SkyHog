@@ -16,8 +16,7 @@ final class SettingsStore {
         static let sttPreset = "skyhog.sttPreset"
         static let sttLanguage = "skyhog.sttLanguage"
         static let idleUnloadMinutes = "skyhog.idleUnloadMinutes"
-        static let triggerMode = "skyhog.triggerMode"
-        static let fnHoldThresholdMs = "skyhog.fnHoldThresholdMs"
+        static let optionSpaceHoldThresholdMs = "skyhog.optionSpaceHoldThresholdMs"
         static let hudPosition = "skyhog.hudPosition"
         static let safetyMode = "skyhog.safetyMode"
         static let mouseTakeoverKillSwitch = "skyhog.mouseTakeoverKillSwitch"
@@ -29,15 +28,38 @@ final class SettingsStore {
         static let autoSyncOpenCodeCLI = "skyhog.autoSyncOpenCodeCLI"
         static let launchAtLogin = "skyhog.launchAtLogin"
         static let avoidBluetoothMicSwitch = "skyhog.avoidBluetoothMicSwitch"
+        static let alwaysListenInSession = "skyhog.alwaysListenInSession"
+        static let autoStartLiveListening = "skyhog.autoStartLiveListening"
         static let headsetButtonEnabled = "skyhog.headsetButtonEnabled"
         static let learnedHeadsetCommandHex = "skyhog.learnedHeadsetCommandHex"
         static let keepConversationContext = "skyhog.keepConversationContext"
         static let contextMaxTurns = "skyhog.contextMaxTurns"
         static let persistContextToDisk = "skyhog.persistContextToDisk"
+        static let speedMode = "skyhog.speedMode"
+        static let mouseSpeed = "skyhog.mouseSpeed"
+        static let toolPolicy = "skyhog.toolPolicy"
+        static let operationMode = "skyhog.operationMode"
+        static let hudHorizontalAlignment = "skyhog.hudHorizontalAlignment"
+        static let doubleEscapeToStop = "skyhog.doubleEscapeToStop"
+        static let showAICursor = "skyhog.showAICursor"
+        static let privacyExcludedApps = "skyhog.privacyExcludedApps"
+        static let mcpEnabled = "skyhog.mcpEnabled"
         static let migratedToSol62 = "skyhog.migratedToSol62"
         static let migratedToSkydiveMode = "skyhog.migratedToSkydiveMode"
         static let migratedToHeadsetMic = "skyhog.migratedToHeadsetMic"
+        static let migratedToDeepSeekFastDefault = "skyhog.migratedToDeepSeekFastDefault"
+        static let migratedToSkydiveV25 = "skyhog.migratedToSkydiveV25"
     }
+
+    nonisolated static let defaultPrivacyExcludedApps: [String] = [
+        "1Password",
+        "Passwords",
+        "Пароли",
+        "Keychain Access",
+        "Связка ключей",
+        "Bitwarden",
+        "KeePassXC"
+    ]
 
     var primaryModel: String {
         didSet { defaults.set(primaryModel, forKey: Keys.primaryModel) }
@@ -63,12 +85,8 @@ final class SettingsStore {
         didSet { defaults.set(idleUnloadMinutes, forKey: Keys.idleUnloadMinutes) }
     }
 
-    var triggerMode: TriggerMode {
-        didSet { defaults.set(triggerMode.rawValue, forKey: Keys.triggerMode) }
-    }
-
-    var fnHoldThresholdMs: Int {
-        didSet { defaults.set(fnHoldThresholdMs, forKey: Keys.fnHoldThresholdMs) }
+    var optionSpaceHoldThresholdMs: Int {
+        didSet { defaults.set(optionSpaceHoldThresholdMs, forKey: Keys.optionSpaceHoldThresholdMs) }
     }
 
     var hudPosition: HUDPosition {
@@ -111,6 +129,14 @@ final class SettingsStore {
         didSet { defaults.set(avoidBluetoothMicSwitch, forKey: Keys.avoidBluetoothMicSwitch) }
     }
 
+    var alwaysListenInSession: Bool {
+        didSet { defaults.set(alwaysListenInSession, forKey: Keys.alwaysListenInSession) }
+    }
+
+    var autoStartLiveListening: Bool {
+        didSet { defaults.set(autoStartLiveListening, forKey: Keys.autoStartLiveListening) }
+    }
+
     var headsetButtonEnabled: Bool {
         didSet { defaults.set(headsetButtonEnabled, forKey: Keys.headsetButtonEnabled) }
     }
@@ -131,6 +157,42 @@ final class SettingsStore {
         didSet { defaults.set(persistContextToDisk, forKey: Keys.persistContextToDisk) }
     }
 
+    var speedMode: ExecutionSpeedMode {
+        didSet { defaults.set(speedMode.rawValue, forKey: Keys.speedMode) }
+    }
+
+    var mouseSpeed: MouseSpeed {
+        didSet { defaults.set(mouseSpeed.rawValue, forKey: Keys.mouseSpeed) }
+    }
+
+    var toolPolicy: ToolExecutionPolicy {
+        didSet { defaults.set(toolPolicy.rawValue, forKey: Keys.toolPolicy) }
+    }
+
+    var operationMode: AgentOperationMode {
+        didSet { defaults.set(operationMode.rawValue, forKey: Keys.operationMode) }
+    }
+
+    var hudHorizontalAlignment: HUDHorizontalAlignment {
+        didSet { defaults.set(hudHorizontalAlignment.rawValue, forKey: Keys.hudHorizontalAlignment) }
+    }
+
+    var doubleEscapeToStop: Bool {
+        didSet { defaults.set(doubleEscapeToStop, forKey: Keys.doubleEscapeToStop) }
+    }
+
+    var showAICursor: Bool {
+        didSet { defaults.set(showAICursor, forKey: Keys.showAICursor) }
+    }
+
+    var privacyExcludedApps: [String] {
+        didSet { defaults.set(privacyExcludedApps, forKey: Keys.privacyExcludedApps) }
+    }
+
+    var mcpEnabled: Bool {
+        didSet { defaults.set(mcpEnabled, forKey: Keys.mcpEnabled) }
+    }
+
     var launchAtLogin: Bool {
         didSet {
             defaults.set(launchAtLogin, forKey: Keys.launchAtLogin)
@@ -139,16 +201,13 @@ final class SettingsStore {
     }
 
     private init() {
-        var loadedPrimary = defaults.string(forKey: Keys.primaryModel) ?? "gpt-6.2-sol"
+        var loadedPrimary = defaults.string(forKey: Keys.primaryModel) ?? "opencode-go/deepseek-v4.1-flash-fast"
+        var loadedEscalation = defaults.string(forKey: Keys.escalationModel) ?? "opencode-go/kimi-k3.1-pro-fast"
         var loadedEffort = ReasoningEffort(rawValue: defaults.string(forKey: Keys.reasoningEffort) ?? "") ?? .low
         var loadedLang = STTLanguageMode(rawValue: defaults.string(forKey: Keys.sttLanguage) ?? "") ?? .russian
 
-        // One-time migration from earlier defaults (gpt-6.1-terra / medium / auto) -> faster gpt-6.2-sol / low / ru.
+        // One-time migration from earlier defaults (gpt-6.1-terra / medium / auto) -> low / ru.
         if !defaults.bool(forKey: Keys.migratedToSol62) {
-            if loadedPrimary == "gpt-6.1-terra" {
-                loadedPrimary = "gpt-6.2-sol"
-                defaults.set(loadedPrimary, forKey: Keys.primaryModel)
-            }
             if loadedEffort == .medium {
                 loadedEffort = .low
                 defaults.set(loadedEffort.rawValue, forKey: Keys.reasoningEffort)
@@ -158,6 +217,33 @@ final class SettingsStore {
                 defaults.set(loadedLang.rawValue, forKey: Keys.sttLanguage)
             }
             defaults.set(true, forKey: Keys.migratedToSol62)
+        }
+
+        // One-time migration to OpenCode Go + DeepSeek V4.1 Flash Fast as the default Skydive-parity engine.
+        if !defaults.bool(forKey: Keys.migratedToDeepSeekFastDefault) {
+            loadedPrimary = "opencode-go/deepseek-v4.1-flash-fast"
+            loadedEscalation = "opencode-go/kimi-k3.1-pro-fast"
+            defaults.set(loadedPrimary, forKey: Keys.primaryModel)
+            defaults.set(loadedEscalation, forKey: Keys.escalationModel)
+            defaults.set(true, forKey: Keys.migratedToDeepSeekFastDefault)
+        }
+
+        // One-time SkyHog 2.5 migration: ensure DeepSeek V4.1 Flash Fast default + Skydive pure GUI tool policy.
+        var loadedSpeedMode = ExecutionSpeedMode(rawValue: defaults.string(forKey: Keys.speedMode) ?? "") ?? .fastest
+        var loadedMouseSpeed = MouseSpeed(rawValue: defaults.string(forKey: Keys.mouseSpeed) ?? "") ?? .fast
+        var loadedToolPolicy = ToolExecutionPolicy(rawValue: defaults.string(forKey: Keys.toolPolicy) ?? "") ?? .skydiveVisual
+        if !defaults.bool(forKey: Keys.migratedToSkydiveV25) {
+            loadedPrimary = "opencode-go/deepseek-v4.1-flash-fast"
+            loadedEscalation = "opencode-go/kimi-k3.1-pro-fast"
+            loadedSpeedMode = .fastest
+            loadedMouseSpeed = .fast
+            loadedToolPolicy = .skydiveVisual
+            defaults.set(loadedPrimary, forKey: Keys.primaryModel)
+            defaults.set(loadedEscalation, forKey: Keys.escalationModel)
+            defaults.set(loadedSpeedMode.rawValue, forKey: Keys.speedMode)
+            defaults.set(loadedMouseSpeed.rawValue, forKey: Keys.mouseSpeed)
+            defaults.set(loadedToolPolicy.rawValue, forKey: Keys.toolPolicy)
+            defaults.set(true, forKey: Keys.migratedToSkydiveV25)
         }
 
         var loadedSafety = SafetyMode(rawValue: defaults.string(forKey: Keys.safetyMode) ?? "") ?? .autonomous
@@ -176,13 +262,12 @@ final class SettingsStore {
         }
 
         primaryModel = loadedPrimary
-        escalationModel = defaults.string(forKey: Keys.escalationModel) ?? "gpt-6.3-astra"
+        escalationModel = loadedEscalation
         reasoningEffort = loadedEffort
         sttPreset = STTModelPreset(rawValue: defaults.string(forKey: Keys.sttPreset) ?? "") ?? .turboCompact
         sttLanguage = loadedLang
         idleUnloadMinutes = defaults.object(forKey: Keys.idleUnloadMinutes) as? Int ?? 30
-        triggerMode = TriggerMode(rawValue: defaults.string(forKey: Keys.triggerMode) ?? "") ?? .fnKey
-        fnHoldThresholdMs = defaults.object(forKey: Keys.fnHoldThresholdMs) as? Int ?? 150
+        optionSpaceHoldThresholdMs = defaults.object(forKey: Keys.optionSpaceHoldThresholdMs) as? Int ?? 220
         hudPosition = HUDPosition(rawValue: defaults.string(forKey: Keys.hudPosition) ?? "") ?? .top
         safetyMode = loadedSafety
         mouseTakeoverKillSwitch = defaults.object(forKey: Keys.mouseTakeoverKillSwitch) as? Bool ?? true
@@ -201,11 +286,22 @@ final class SettingsStore {
         autoSyncCodexCLI = defaults.object(forKey: Keys.autoSyncCodexCLI) as? Bool ?? true
         autoSyncOpenCodeCLI = defaults.object(forKey: Keys.autoSyncOpenCodeCLI) as? Bool ?? true
         avoidBluetoothMicSwitch = loadedAvoidBT
+        alwaysListenInSession = defaults.object(forKey: Keys.alwaysListenInSession) as? Bool ?? true
+        autoStartLiveListening = defaults.object(forKey: Keys.autoStartLiveListening) as? Bool ?? false
         headsetButtonEnabled = defaults.object(forKey: Keys.headsetButtonEnabled) as? Bool ?? true
         learnedHeadsetCommandHex = defaults.string(forKey: Keys.learnedHeadsetCommandHex) ?? ""
         keepConversationContext = defaults.object(forKey: Keys.keepConversationContext) as? Bool ?? true
         contextMaxTurns = defaults.object(forKey: Keys.contextMaxTurns) as? Int ?? 12
         persistContextToDisk = defaults.object(forKey: Keys.persistContextToDisk) as? Bool ?? true
+        speedMode = loadedSpeedMode
+        mouseSpeed = loadedMouseSpeed
+        toolPolicy = loadedToolPolicy
+        operationMode = AgentOperationMode(rawValue: defaults.string(forKey: Keys.operationMode) ?? "") ?? .action
+        hudHorizontalAlignment = HUDHorizontalAlignment(rawValue: defaults.string(forKey: Keys.hudHorizontalAlignment) ?? "") ?? .center
+        doubleEscapeToStop = defaults.object(forKey: Keys.doubleEscapeToStop) as? Bool ?? true
+        showAICursor = defaults.object(forKey: Keys.showAICursor) as? Bool ?? true
+        privacyExcludedApps = (defaults.array(forKey: Keys.privacyExcludedApps) as? [String]) ?? Self.defaultPrivacyExcludedApps
+        mcpEnabled = defaults.object(forKey: Keys.mcpEnabled) as? Bool ?? true
         launchAtLogin = defaults.bool(forKey: Keys.launchAtLogin)
     }
 

@@ -116,19 +116,17 @@ enum BluetoothBVRALineMatcher {
             return false
         }
 
-        // Ignore explicit deactivation
+        // Ignore explicit deactivation / end-of-voice-command events ("Deactivating Siri" contains "activating siri"!)
         if lower.contains("bvra=0") || lower.contains("bvra: 0") || lower.contains("bvra 0")
-            || lower.contains("deactivate") || lower.contains("stop voice") {
+            || lower.contains("deactivat") || lower.contains("end voice command") || lower.contains("stop voice") {
             return false
         }
 
         // Exact macOS 27 `bluetoothd` Default log messages emitted on Nothing Headphone (1) AI button press:
         // "Received 'start voice command' event for device AA:BB:CC:DD:EE:FF"
         // "Received Start Voice Command - Activating Siri for <private>"
+        // Note: Do NOT match generic "voice recognition event", because bluetoothd emits it for BOTH start AND end.
         if lower.contains("start voice command") || lower.contains("activating siri") {
-            return true
-        }
-        if lower.contains("voice recognition event") {
             return true
         }
         if lower.contains("at+bvra=1") || lower.contains("bvra=1") || lower.contains("bvra: 1") {
@@ -378,7 +376,7 @@ final class HeadsetTriggerMonitor: NSObject, IOBluetoothRFCOMMChannelDelegate, @
             "stream",
             "--style", "compact",
             "--predicate",
-            "(process == \"bluetoothd\" OR process == \"bluetoothaudiod\") AND (eventMessage CONTAINS[c] \"start voice command\" OR eventMessage CONTAINS[c] \"activating siri\" OR eventMessage CONTAINS[c] \"voice recognition event\" OR eventMessage CONTAINS[c] \"BVRA\")"
+            "(process == \"bluetoothd\" OR process == \"bluetoothaudiod\") AND (eventMessage CONTAINS[c] \"start voice command\" OR eventMessage CONTAINS[c] \"activating siri\" OR eventMessage CONTAINS[c] \"BVRA\")"
         ]
 
         let pipe = Pipe()

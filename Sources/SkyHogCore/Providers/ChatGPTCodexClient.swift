@@ -298,7 +298,7 @@ actor ChatGPTCodexClient {
         self.session = URLSession(configuration: config)
     }
 
-    /// Pre-warms TCP + TLS connection to `chatgpt.com` while the user is holding Fn and speaking,
+    /// Pre-warms TCP + TLS connection to `chatgpt.com` while the user is holding `⌥Space` and speaking,
     /// hiding 150-350ms of connection setup latency before the prompt is even transcribed.
     func prewarmConnection() async {
         guard Date().timeIntervalSince(lastPrewarmAt) > 20 else { return }
@@ -476,7 +476,7 @@ actor ChatGPTCodexClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         applyCodexHeaders(to: &request, auth: auth, acceptSSE: true)
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         SkyHogLogger.info("POST codex/responses model=\(model) items=\(serializedInput.count) tools=\(tools.count)")
 
